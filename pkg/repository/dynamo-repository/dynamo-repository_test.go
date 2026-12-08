@@ -1,211 +1,175 @@
 package dynamorepository
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/session"
+	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// SomeEntity represents a generic entity for testing
-type SomeEntity struct {
-	ID        string
-	Name      string
-	CreatedAt string
-	UpdatedAt string
-	DeletedAt string
+type product struct {
+	Id   string
+	Name string
 }
 
-func TestDynamoRepository_Create(t *testing.T) {
-
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
-
-	entity := SomeEntity{
-		ID:   "1",
-		Name: "Fanta",
-	}
-
-	result, err := repo.Create(entity)
-
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
-	assert.Equal(t, "1", result.ID)
-	assert.Equal(t, "Fanta", result.Name)
+// fakeDynamo is a DynamoDB endpoint that answers each operation with its
+// configured body (or a 400 for an operation listed in failing) and keeps the
+// requests it receives by operation.
+type fakeDynamo struct {
+	responses map[string]string
+	failing   map[string]bool
+	requests  map[string]map[string]any
 }
 
-func TestDynamoRepository_FindAll(t *testing.T) {
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
+// newRepository registers a client of a fake endpoint for a region used only
+// by this test and returns a repository over it.
+func newRepository(t *testing.T, fake *fakeDynamo) *DynamoRepository[product] {
+	t.Helper()
 
-	filters := map[string][]string{"Name": {"Test Name", "Test Name 2", "Fanta"}}
-	result, err := repo.FindAll(filters)
+	fake.requests = map[string]map[string]any{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		operation := strings.TrimPrefix(r.Header.Get("X-Amz-Target"), "DynamoDB_20120810.")
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		request := map[string]any{}
+		require.NoError(t, json.Unmarshal(body, &request))
+		fake.requests[operation] = request
 
-	assert.NoError(t, err)
-	assert.Len(t, result, 1)
-	assert.Equal(t, "1", result[0].ID)
-	assert.Equal(t, "Fanta", result[0].Name)
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		if fake.failing[operation] {
+			w.WriteHeader(http.StatusBadRequest)
+			_, err = w.Write([]byte(`{"__type":"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException","message":"missing"}`))
+			require.NoError(t, err)
+			return
+		}
+		response, ok := fake.responses[operation]
+		if !ok {
+			response = `{}`
+		}
+		_, err = w.Write([]byte(response))
+		require.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+
+	sess, err := session.NewSession(&aws.Config{
+		Region:      aws.String("us-east-2"),
+		Endpoint:    aws.String(server.URL),
+		Credentials: credentials.NewStaticCredentials("AKIDTEST", "SECRETTEST", ""),
+		MaxRetries:  aws.Int(0),
+	})
+	require.NoError(t, err)
+	region := "test-" + t.Name()
+	clients[region] = dynamodb.New(sess)
+	t.Cleanup(func() { delete(clients, region) })
+
+	return NewDynamoRepository[product](region, "products").(*DynamoRepository[product])
 }
 
-func TestDynamoRepository_FindAllSingleValue(t *testing.T) {
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
+const storedFanta = `{"Id":{"S":"1"},"Name":{"S":"Fanta"}}`
 
-	filters := map[string][]string{"Name": {"Fanta"}}
-	result, err := repo.FindAll(filters)
+func TestGetClientIsCachedByRegion(t *testing.T) {
+	first := getClient("eu-west-3")
+	t.Cleanup(func() { delete(clients, "eu-west-3") })
 
-	assert.NoError(t, err)
-	assert.Len(t, result, 1)
-	assert.Equal(t, "1", result[0].ID)
-	assert.Equal(t, "Fanta", result[0].Name)
+	assert.Same(t, first, getClient("eu-west-3"))
 }
 
-func TestDynamoRepository_FindAllFail(t *testing.T) {
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
+func TestFindAll(t *testing.T) {
+	fake := &fakeDynamo{responses: map[string]string{"Scan": `{"Items":[` + storedFanta + `]}`}}
+	repo := newRepository(t, fake)
 
-	filters := map[string][]string{"Name": {"Pepsi", "Orange Juice"}}
-	result, err := repo.FindAll(filters)
+	result, err := repo.FindAll(map[string][]string{"Name": {"Fanta"}})
 
-	assert.Nil(t, err)
-	assert.Len(t, result, 0)
+	require.NoError(t, err)
+	assert.Equal(t, []product{{Id: "1", Name: "Fanta"}}, result)
+	assert.Equal(t, "(#Name_0 = :Name_0) AND (attribute_not_exists(#DeletedAt) or #DeletedAt = :null)", fake.requests["Scan"]["FilterExpression"])
 }
 
-func TestDynamoRepository_FindById(t *testing.T) {
+func TestFindAllError(t *testing.T) {
+	repo := newRepository(t, &fakeDynamo{failing: map[string]bool{"Scan": true}})
 
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
+	_, err := repo.FindAll(nil)
 
-	id := map[string]string{"ID": "1"}
-	result, err := repo.FindById(id)
-
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
-	assert.Equal(t, "1", result.ID)
-	assert.Equal(t, "Fanta", result.Name)
-}
-
-func TestDynamoRepository_FindByIdFail(t *testing.T) {
-
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
-
-	id := map[string]string{"ID": "99999"}
-	result, err := repo.FindById(id)
-
-	assert.Error(t, err)
-	assert.Nil(t, result)
-}
-
-func TestDynamoRepository_Update(t *testing.T) {
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
-
-	id := map[string]string{"ID": "1"}
-	entity, err := repo.FindById(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entity.Name = "Updated Name"
-	result, err := repo.Update(*entity)
-
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
-	assert.Equal(t, "1", result.ID)
-	assert.Equal(t, "Updated Name", result.Name)
-}
-
-func TestDynamoRepository_Delete(t *testing.T) {
-
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
-
-	id := map[string]string{"ID": "1"}
-
-	err := repo.Delete(id)
-
-	assert.NoError(t, err)
-}
-
-func TestDynamoRepository_SoftDelete(t *testing.T) {
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
-
-	entity := SomeEntity{
-		ID:   "90",
-		Name: "Fanta",
-	}
-
-	result, err := repo.Create(entity)
-
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
-
-	// Initial entity to be soft deleted
-	id := map[string]string{"ID": "90"}
-
-	// Perform the soft delete operation
-	err = repo.SoftDelete(id)
-
-	// Check if there was no error in the operation
-	assert.NoError(t, err)
-
-	// Retrieve the entity to confirm it was soft deleted
-	result, err = repo.FindById(id)
-	assert.Error(t, err)
-	assert.Nil(t, result)
-	err = repo.Delete(id)
-	assert.NoError(t, err)
-}
-
-func TestDynamoRepository_SoftDeleteFail(t *testing.T) {
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
-
-	// Try to soft delete a non-existent entity
-	id := map[string]string{"ID": "99999"}
-
-	err := repo.SoftDelete(id)
-
-	// Expect an error since the item does not exist
 	assert.Error(t, err)
 }
 
-func TestDynamoRepository_SoftDelete_ServiceError(t *testing.T) {
-	// Simulate a service error by using a non-existent table
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "non-existent-table")
+func TestFindById(t *testing.T) {
+	fake := &fakeDynamo{responses: map[string]string{"GetItem": `{"Item":` + storedFanta + `}`}}
+	repo := newRepository(t, fake)
 
-	// Attempt to soft delete an item
-	id := map[string]string{"ID": "1"}
+	result, err := repo.FindById(map[string]string{"Id": "1"})
 
-	err := repo.SoftDelete(id)
-
-	// Expect an error due to the table not existing
-	assert.Error(t, err, "Expected an error due to the non-existent DynamoDB table")
+	require.NoError(t, err)
+	assert.Equal(t, &product{Id: "1", Name: "Fanta"}, result)
+	assert.Equal(t, map[string]any{"Id": map[string]any{"S": "1"}}, fake.requests["GetItem"]["Key"])
 }
 
-func TestDynamoRepository_SoftDelete_ExcludedFromFindAll(t *testing.T) {
-	repo := NewDynamoRepository[SomeEntity]("us-east-2", "test-table")
-	entity := SomeEntity{
-		ID:   "91",
-		Name: "Fanta",
+func TestFindByIdNotFound(t *testing.T) {
+	deleted := `{"Item":{"Id":{"S":"1"},"DeletedAt":{"S":"2026-12-08T10:00:00Z"}}}`
+	for _, fake := range []*fakeDynamo{{}, {responses: map[string]string{"GetItem": deleted}}, {failing: map[string]bool{"GetItem": true}}} {
+		_, err := newRepository(t, fake).FindById(map[string]string{"Id": "1"})
+		assert.Error(t, err)
 	}
-	entity2 := SomeEntity{
-		ID:   "92",
-		Name: "Fanta",
-	}
-	entity3 := SomeEntity{
-		ID:   "93",
-		Name: "Pepsi",
-	}
-	_, _ = repo.Create(entity)
-	_, _ = repo.Create(entity2)
-	_, _ = repo.Create(entity3)
+}
 
-	// Create an entity and soft delete it
-	id := map[string]string{"ID": "91"}
-	err := repo.SoftDelete(id)
-	assert.NoError(t, err, "Soft delete should not return an error")
+func TestCreateAndUpdateWriteTheItem(t *testing.T) {
+	fake := &fakeDynamo{}
+	repo := newRepository(t, fake)
 
-	// Attempt to fetch all items, including the soft-deleted one
-	filters := map[string][]string{"Name": {"Fanta"}}
-	result, err := repo.FindAll(filters)
+	_, err := repo.Create(product{Id: "1", Name: "Fanta"})
+	require.NoError(t, err)
+	item := fake.requests["PutItem"]["Item"].(map[string]any)
+	assert.Contains(t, item, "CreatedAt")
+	assert.Contains(t, item, "UpdatedAt")
 
-	// Ensure no errors occurred during the fetch
-	assert.NoError(t, err)
+	_, err = repo.Update(product{Id: "1", Name: "Sprite"})
+	require.NoError(t, err)
+	item = fake.requests["PutItem"]["Item"].(map[string]any)
+	assert.Equal(t, map[string]any{"S": "Sprite"}, item["Name"])
+	assert.NotContains(t, item, "CreatedAt")
+}
 
-	// Check that the soft-deleted item does not appear in the results
-	assert.Len(t, result, 1, "Soft-deleted items should not be included in FindAll results")
-	repo.Delete(map[string]string{"ID": "91"})
-	repo.Delete(map[string]string{"ID": "92"})
-	repo.Delete(map[string]string{"ID": "93"})
+func TestCreateAndUpdateErrors(t *testing.T) {
+	repo := newRepository(t, &fakeDynamo{failing: map[string]bool{"PutItem": true}})
+
+	_, err := repo.Create(product{Id: "1"})
+	assert.Error(t, err)
+	_, err = repo.Update(product{Id: "1"})
+	assert.Error(t, err)
+}
+
+func TestDelete(t *testing.T) {
+	fake := &fakeDynamo{}
+
+	err := newRepository(t, fake).Delete(map[string]string{"Id": "1"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "products", fake.requests["DeleteItem"]["TableName"])
+}
+
+func TestSoftDelete(t *testing.T) {
+	fake := &fakeDynamo{responses: map[string]string{"GetItem": `{"Item":` + storedFanta + `}`}}
+
+	err := newRepository(t, fake).SoftDelete(map[string]string{"Id": "1"})
+
+	require.NoError(t, err)
+	assert.Contains(t, fake.requests["PutItem"]["Item"], "DeletedAt")
+}
+
+func TestSoftDeleteErrors(t *testing.T) {
+	err := newRepository(t, &fakeDynamo{}).SoftDelete(map[string]string{"Id": "1"})
+	assert.Error(t, err)
+
+	fake := &fakeDynamo{responses: map[string]string{"GetItem": `{"Item":` + storedFanta + `}`}, failing: map[string]bool{"PutItem": true}}
+	err = newRepository(t, fake).SoftDelete(map[string]string{"Id": "1"})
+	assert.Error(t, err)
 }

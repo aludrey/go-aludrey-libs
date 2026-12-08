@@ -50,3 +50,20 @@ func TestSendGetDeleteMessageE2E(t *testing.T) {
 	// Verificar que no haya error
 	assert.Nil(t, err, "Se esperaba que no hubiera error")
 }
+
+func TestGetQueueAttributesE2E(t *testing.T) {
+	// Crear parámetros de prueba
+	queueURL := "aludrey-dev-gestion-us-e2-kyc"
+
+	err := SendMessage(queueURL, "TEST mensaje, SQS!", 0)
+	assert.Nil(t, err, "Se esperaba que no hubiera error al envíar mensaje")
+
+	// Ejecutar la función
+	cantMSg, err := GetMessagesAvailable(queueURL)
+
+	assert.Greater(t, cantMSg, int64(0), "Se esperaba que la cantidad de mensajes fuera mayor a 0")
+
+	// Verificar que haya error
+	assert.Nil(t, err, "Se esperaba que no hubiera error")
+
+}

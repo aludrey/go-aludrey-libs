@@ -66,16 +66,15 @@ func (p *s3PersistenceProvider) DownloadFile(bucketName string, itemFile string)
 
 	file, err := os.Create(filename)
 	if err != nil {
-		return file, err
+		return nil, err
 	}
 
 	_, err = p.s3Downloader.Download(file, &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(itemFile),
 	})
-
 	if err != nil {
-		return file, err
+		return nil, discardPartialFile(file, err)
 	}
 
 	return file, nil
@@ -307,4 +306,11 @@ func isS3NotFound(err error) bool {
 // como un espacio.
 func copySource(bucketName string, fileKey string) string {
 	return bucketName + "/" + strings.ReplaceAll(url.QueryEscape(fileKey), "+", "%20")
+}
+
+// discardPartialFile cierra y borra el archivo de una descarga fallida, para
+// no dejar en disco un archivo vacío o incompleto, y devuelve el error de la
+// descarga junto con el de la limpieza si la hubo.
+func discardPartialFile(file *os.File, downloadErr error) error {
+	return errors.Join(downloadErr, file.Close(), os.Remove(file.Name()))
 }

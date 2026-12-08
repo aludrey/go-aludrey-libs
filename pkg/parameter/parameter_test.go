@@ -1,243 +1,111 @@
 package parameter
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/session"
+	"github.com/aws/aws-sdk-go/service/ssm"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestLoadParameters(t *testing.T) {
-	envTest := "dev"
-	appTest := "app_unit_test"
+// FAILED_PAGE as a page makes the fake answer that request with an error.
+const FAILED_PAGE = ""
 
-	_ = os.Unsetenv("PORT_APP")
-	_ = os.Unsetenv("PORT_APP_1")
-	_ = os.Unsetenv("PORT_APP_2")
-	_ = os.Unsetenv("PORT_APP_3")
-	_ = os.Unsetenv("PORT_APP_4")
-	_ = os.Unsetenv("PORT_APP_5")
-	_ = os.Unsetenv("PORT_APP_6")
-	_ = os.Unsetenv("PORT_APP_7")
-	_ = os.Unsetenv("PORT_APP_8")
-	_ = os.Unsetenv("PORT_APP_9")
-	_ = os.Unsetenv("PORT_APP_10")
-	_ = os.Unsetenv("PORT_APP_11")
-	_ = os.Unsetenv("PORT_APP_12")
+// useFakeSSM points the package client at a local server that answers each
+// GetParametersByPath with the next page of pages and returns the requests it
+// receives.
+func useFakeSSM(t *testing.T, pages ...string) *[]map[string]any {
+	t.Helper()
 
-	err := LoadParameters(envTest, appTest)
-	assert.Nil(t, err)
+	var requests []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		request := map[string]any{}
+		require.NoError(t, json.Unmarshal(body, &request))
+		requests = append(requests, request)
 
-	assert.NotEqual(t, "8081", os.Getenv("PORT_APP"))
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		response := pages[len(requests)-1]
+		if response == FAILED_PAGE {
+			w.WriteHeader(http.StatusBadRequest)
+			response = `{"__type":"AccessDeniedException","message":"denied"}`
+		}
+		_, err = w.Write([]byte(response))
+		require.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
 
-	assert.Equal(t, "8080", os.Getenv("PORT_APP"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_1"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_2"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_3"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_4"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_5"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_6"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_7"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_8"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_9"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_10"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_11"))
-	assert.Equal(t, "8081", os.Getenv("PORT_APP_12"))
-	assert.Equal(t, "", os.Getenv("PORT_APP_13"))
+	fakeSess, err := session.NewSession(&aws.Config{
+		Region:      aws.String("us-east-2"),
+		Endpoint:    aws.String(server.URL),
+		Credentials: credentials.NewStaticCredentials("AKIDTEST", "SECRETTEST", ""),
+		MaxRetries:  aws.Int(0),
+	})
+	require.NoError(t, err)
+	previousSess, previousClient := sess, client
+	sess, client = fakeSess, ssm.New(fakeSess)
+	t.Cleanup(func() { sess, client = previousSess, previousClient })
 
+	return &requests
 }
 
-/*
-func TestLoadParameters(t *testing.T) {
-	err := CreateParameter("dev", "app_test_load", "port", "8080")
-	assert.Nil(t, err)
+func TestLoadParametersSetsEveryPage(t *testing.T) {
+	t.Setenv("UNIT_PARAM_ONE", "")
+	t.Setenv("UNIT_PARAM_TWO", "")
+	requests := useFakeSSM(t,
+		`{"Parameters":[{"Name":"/dev/app/unit_param_one","Value":"1"}],"NextToken":"next"}`,
+		`{"Parameters":[{"Name":"/dev/app/unit_param_two","Value":"2"}]}`,
+	)
 
-	err = CreateParameter("dev", "app_test_load", "awsRegion", "us-east-2")
-	assert.Nil(t, err)
+	err := LoadParameters("DEV", "App")
 
-	err = LoadParameters("DEV", "APP_TEST_LOAD")
-	assert.Nil(t, err)
-	assert.Equal(t, "8080", os.Getenv("PORT"))
-	assert.Equal(t, "us-east-2", os.Getenv("AWS_REGION"))
-
-	err = DeleteParameter("DEV", "APP_TEST_LOAD", "PORT")
-	assert.Nil(t, err)
-
-	err = DeleteParameter("DEV", "APP_TEST_LOAD", "AWS_REGION")
-	assert.Nil(t, err)
-
-	err = os.Unsetenv("PORT")
-	assert.Nil(t, err)
-	err = os.Unsetenv("AWS_REGION")
-	assert.Nil(t, err)
+	require.NoError(t, err)
+	assert.Equal(t, "1", os.Getenv("UNIT_PARAM_ONE"))
+	assert.Equal(t, "2", os.Getenv("UNIT_PARAM_TWO"))
+	require.Len(t, *requests, 2)
+	assert.Equal(t, "/dev/app", (*requests)[0]["Path"])
+	assert.Equal(t, true, (*requests)[0]["WithDecryption"])
+	assert.Equal(t, "next", (*requests)[1]["NextToken"])
 }
 
+func TestLoadParametersWithoutParameters(t *testing.T) {
+	requests := useFakeSSM(t, `{"Parameters":[]}`)
 
-
-func TestLoadParametersOverMaxResults(t *testing.T) {
-	numberOfParamas := 15
-	for i := 0; i < numberOfParamas; i++ {
-		err := CreateParameter("dev", "test_load_many", fmt.Sprintf("load_%d", i), fmt.Sprint(i))
-		assert.Nil(t, err)
-	}
-
-	err := LoadParameters("DEV", "test_load_many")
-	assert.Nil(t, err)
-
-	for i := 0; i < numberOfParamas; i++ {
-		err := DeleteParameter("DEV", "test_load_many", fmt.Sprintf("load_%d", i))
-		assert.Nil(t, err)
-	}
-
-	for i := 0; i < numberOfParamas; i++ {
-		envVar := fmt.Sprintf("LOAD_%d", i)
-		envValue := os.Getenv(envVar)
-		assert.NotEmpty(t, envValue)
-		err := os.Unsetenv(envVar)
-		assert.Nil(t, err)
-	}
+	require.NoError(t, LoadParameters("dev", "app"))
+	assert.Len(t, *requests, 1)
 }
 
-func TestLoadParametersWithLowerCase(t *testing.T) {
-	err := CreateParameter("dev", "app_test_load", "port", "8080")
-	assert.Nil(t, err)
+func TestLoadParametersError(t *testing.T) {
+	useFakeSSM(t, FAILED_PAGE)
 
-	err = CreateParameter("dev", "app_test_load", "awsRegion", "us-east-2")
-	assert.Nil(t, err)
-
-	err = LoadParameters("dev", "app_test_load")
-	assert.Nil(t, err)
-	assert.Equal(t, "8080", os.Getenv("PORT"))
-	assert.Equal(t, "us-east-2", os.Getenv("AWS_REGION"))
-
-	err = DeleteParameter("dev", "app_test_load", "port")
-	assert.Nil(t, err)
-
-	err = DeleteParameter("dev", "app_test_load", "awsRegion")
-	assert.Nil(t, err)
-
-	err = os.Unsetenv("PORT")
-	assert.Nil(t, err)
-	err = os.Unsetenv("AWS_REGION")
-	assert.Nil(t, err)
+	assert.Error(t, LoadParameters("dev", "app"))
 }
 
+func TestLoadParametersErrorOnALaterPage(t *testing.T) {
+	t.Setenv("UNIT_PARAM_THREE", "")
+	useFakeSSM(t, `{"Parameters":[{"Name":"/dev/app/unit_param_three","Value":"3"}],"NextToken":"next"}`, FAILED_PAGE)
 
-func TestUpdateParameter(t *testing.T) {
-	err := CreateParameter("DEV", "APP_TEST_UPDATE", "PORT_UPDATE", "8080")
-	assert.Nil(t, err)
-
-	err = LoadParameters("DEV", "APP_TEST_UPDATE")
-	assert.Nil(t, err)
-	assert.Equal(t, os.Getenv("PORT_UPDATE"), "8080")
-
-	err = UpdateParameter("DEV", "APP_TEST_UPDATE", "PORT_UPDATE", "9090")
-	assert.Nil(t, err)
-	time.Sleep(10 * time.Second)
-
-	err = LoadParameters("DEV", "APP_TEST_UPDATE")
-	assert.Nil(t, err)
-	assert.Equal(t, "9090", os.Getenv("PORT_UPDATE"))
-
-	err = DeleteParameter("DEV", "APP_TEST_UPDATE", "PORT_UPDATE")
-	assert.Nil(t, err)
-
-	err = os.Unsetenv("PORT_UPDATE")
-	assert.Nil(t, err)
+	assert.Error(t, LoadParameters("dev", "app"))
 }
 
-func TestUpdateParameterWithLower(t *testing.T) {
-	err := CreateParameter("dev", "app_test_update2", "port_update2", "8080")
-	assert.Nil(t, err)
+func TestGetSSMClientIsBuiltOnce(t *testing.T) {
+	previousSess, previousClient := sess, client
+	sess, client = nil, nil
+	t.Cleanup(func() { sess, client = previousSess, previousClient })
 
-	err = LoadParameters("dev", "app_test_update2")
-	assert.Nil(t, err)
-	assert.Equal(t, os.Getenv("PORT_UPDATE2"), "8080")
+	first, err := getSSMClient()
+	require.NoError(t, err)
+	second, err := getSSMClient()
+	require.NoError(t, err)
 
-	err = UpdateParameter("dev", "app_test_update2", "port_update2", "9090")
-	assert.Nil(t, err)
-	time.Sleep(10 * time.Second)
-
-	err = LoadParameters("dev", "app_test_update2")
-	assert.Nil(t, err)
-	assert.Equal(t, "9090", os.Getenv("PORT_UPDATE2"))
-
-	err = DeleteParameter("dev", "app_test_update2", "port_update2")
-	assert.Nil(t, err)
-
-	err = os.Unsetenv("PORT_UPDATE2")
-	assert.Nil(t, err)
+	assert.Same(t, first, second)
 }
-
-func TestDeleteParameter(t *testing.T) {
-	err := CreateParameter("DEV", "APP_TEST", "PORT", "8080")
-	assert.Nil(t, err)
-
-	err = DeleteParameter("DEV", "APP_TEST", "PORT")
-	assert.Nil(t, err)
-}
-
-func TestDeleteParameterWithLower(t *testing.T) {
-	err := CreateParameter("dev", "app_test2", "port2", "8080")
-	assert.Nil(t, err)
-	err = DeleteParameter("dev", "app_test2", "port2")
-	assert.Nil(t, err)
-}
-
-func TestDeleteParameterWithLowerCaseValues(t *testing.T) {
-	err := CreateParameter("dev", "app_test2", "port2", "8080")
-	assert.Nil(t, err)
-	err = DeleteParameter("DEV", "APP_TEST2", "PORT2")
-	assert.Nil(t, err)
-}
-
-func TestDeleteParameterWithInvalidName(t *testing.T) {
-	err := DeleteParameter("DEV", "INVALID_APP_TEST", "INVALID_PARAM_TEST")
-	assert.NotNil(t, err)
-}
-
-func TestCreateParameter(t *testing.T) {
-	err := CreateParameter("DEV", "APP_NEW_TEST", "NEW_PARAM_TEST", "new parameter value")
-	assert.Nil(t, err)
-
-	err = LoadParameters("DEV", "APP_NEW_TEST")
-	assert.Nil(t, err)
-	assert.Equal(t, os.Getenv("NEW_PARAM_TEST"), "new parameter value")
-
-	err = DeleteParameter("DEV", "APP_NEW_TEST", "NEW_PARAM_TEST")
-	assert.Nil(t, err)
-
-	err = os.Unsetenv("NEW_PARAM_TEST")
-	assert.Nil(t, err)
-}
-
-func TestCreateParameterWithLowerCase(t *testing.T) {
-	err := CreateParameter("dev", "app_new_test2", "new_param_test2", "new parameter value")
-	assert.Nil(t, err)
-
-	err = LoadParameters("dev", "app_new_test2")
-	assert.Nil(t, err)
-	assert.Equal(t, os.Getenv("NEW_PARAM_TEST2"), "new parameter value")
-
-	err = DeleteParameter("dev", "app_new_test2", "NEW_PARAM_TEST2")
-	assert.Nil(t, err)
-
-	err = os.Unsetenv("NEW_PARAM_TEST2")
-	assert.Nil(t, err)
-}
-
-func TestCreateParameterWithWrongSession(t *testing.T) {
-	err := CreateParameter("DEV", "APP_NEW_TEST", "NEW_PARAM_TEST", "new parameter value")
-	assert.Nil(t, err)
-
-	err = LoadParameters("DEV", "APP_NEW_TEST")
-	assert.Nil(t, err)
-	assert.Equal(t, os.Getenv("NEW_PARAM_TEST"), "new parameter value")
-
-	err = DeleteParameter("DEV", "APP_NEW_TEST", "NEW_PARAM_TEST")
-	assert.Nil(t, err)
-
-	err = os.Unsetenv("NEW_PARAM_TEST")
-	assert.Nil(t, err)
-}
-*/

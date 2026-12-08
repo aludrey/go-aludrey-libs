@@ -41,6 +41,9 @@ una interfaz pública es un cambio que se anota en el README.
 - Identificadores con sufijo `Id` (`DatasetId`, `projectId`), nunca `ID`, en
   código nuevo; variables y parámetros en `camelCase`, nunca `snake_case`.
 - Sin código comentado, sin referencias a tickets, sin errores ignorados.
-- Tests unitarios sin red (fakes con `httptest`); los que usan recursos reales
-  llevan `E2E` en el nombre y archivo `_e2e_test.go`.
+- Tests unitarios sin red: fakes con `httptest` (el cliente del SDK apuntado al
+  servidor fake) o con la interfaz del SDK. Los que usan recursos reales llevan
+  `E2E` en el nombre y van en `_e2e_test.go`; el hook de cobertura
+  (`go-coverage-test.sh`, umbral 75%) los excluye y se corren aparte con
+  `go test ./... -run E2E`, con credenciales y recursos de prueba.
 - La documentación de uso de cada paquete está en el README.

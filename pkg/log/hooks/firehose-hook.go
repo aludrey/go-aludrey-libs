@@ -3,6 +3,7 @@ package loggerHooks
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"runtime"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -107,20 +108,29 @@ func (h *FirehoseHook) Fire(entry *logrus.Entry) error {
 		return h.fire(entry)
 	}
 
-	// send log asynchroniously and return no error.
-	go h.fire(entry)
+	// Async: logrus no recibe el error, así que se informa por stderr en lugar
+	// de perderlo.
+	go func() {
+		if err := h.fire(entry); err != nil {
+			fmt.Fprintf(os.Stderr, "firehose hook: sending the log entry: %v\n", err)
+		}
+	}()
 	return nil
 }
 
 // Fire is invoked by logrus and sends log to Firehose.
 func (h *FirehoseHook) fire(entry *logrus.Entry) error {
+	data, err := h.getData(entry)
+	if err != nil {
+		return err
+	}
 	in := &firehose.PutRecordInput{
 		DeliveryStreamName: stringPtr(h.getStreamName(entry)),
 		Record: &firehose.Record{
-			Data: h.getData(entry),
+			Data: data,
 		},
 	}
-	_, err := h.client.PutRecord(in)
+	_, err = h.client.PutRecord(in)
 	return err
 }
 
@@ -131,7 +141,7 @@ func (h *FirehoseHook) getStreamName(entry *logrus.Entry) string {
 	return h.config.DefaultStreamName
 }
 
-func (h *FirehoseHook) getData(entry *logrus.Entry) []byte {
+func (h *FirehoseHook) getData(entry *logrus.Entry) ([]byte, error) {
 
 	data := make(logrus.Fields)
 
@@ -153,9 +163,7 @@ func (h *FirehoseHook) getData(entry *logrus.Entry) []byte {
 			break
 		}
 	}
-	//entry.Data["stack"] = stackTrace
-
-	entry.Data[firehoseKeyForCaller] = stackTrace //entry.Caller.Func.Name() + ":" + strconv.Itoa(entry.Caller.Line)
+	entry.Data[firehoseKeyForCaller] = stackTrace
 
 	for k, v := range entry.Data {
 		if _, ok := h.config.IgnoreFields[k]; ok {
@@ -172,13 +180,13 @@ func (h *FirehoseHook) getData(entry *logrus.Entry) []byte {
 
 	bytes, err := json.Marshal(data)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("encoding the log entry: %w", err)
 	}
 	if h.addNewline {
 		n := []byte("\n")
 		bytes = append(bytes, n...)
 	}
-	return bytes
+	return bytes, nil
 }
 
 // formatData returns value as a suitable format.

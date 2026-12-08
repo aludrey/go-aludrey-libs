@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,35 +26,58 @@ import (
 )
 
 var (
-	mockFileName        string = "pepe-v2.txt"
-	mockBucketName      string = "mockBucketName"
-	persistenceProvider        = NewS3PersistenceProvider("us-east-2")
+	mockFileName   string = "pepe-v2.txt"
+	mockBucketName string = "mockBucketName"
 )
 
+func notFoundHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusNotFound)
+	_, err := w.Write([]byte(noSuchKeyXML))
+	if err != nil {
+		panic(err)
+	}
+}
+
+func TestDownloadFileFailureLeavesNoFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	provider := newFakeS3Provider(t, notFoundHandler)
+
+	file, err := provider.DownloadFile(mockBucketName, mockFileName)
+
+	assert.Error(t, err)
+	assert.Nil(t, file)
+	assert.NoFileExists(t, mockFileName)
+}
+
 func TestDownloadFile(t *testing.T) {
-	_, err := persistenceProvider.DownloadFile(mockBucketName, mockFileName)
-	assert.NotNil(t, err)
+	t.Chdir(t.TempDir())
+	provider := newFakeS3Provider(t, objectHandler("hello"))
+
+	file, err := provider.DownloadFile("bucket", "dir/a.bin")
+
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	data, err := os.ReadFile("a.bin")
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(data))
 }
 
-func TestUploadLocalFile(t *testing.T) {
-	err := persistenceProvider.UploadLocalFile(mockBucketName, mockFileName, mockFileName)
-	assert.NotNil(t, err)
+func TestUploadLocalFileMissingFile(t *testing.T) {
+	err := newFakeS3Provider(t, notFoundHandler).UploadLocalFile(mockBucketName, mockFileName, filepath.Join(t.TempDir(), "missing.txt"))
+
+	assert.Error(t, err)
 }
 
-func TestUploadStream(t *testing.T) {
-	hello := strings.NewReader("Hello, Reader!")
-	err := persistenceProvider.UploadStream(mockBucketName, mockFileName, hello)
-	assert.NotNil(t, err)
-}
+func TestFailuresOfTheStore(t *testing.T) {
+	provider := newFakeS3Provider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
 
-func TestListFiles(t *testing.T) {
-	_, err := persistenceProvider.ListFiles(mockBucketName, mockFileName)
-	assert.NotNil(t, err)
-}
-
-func TestMoveFile(t *testing.T) {
-	err := persistenceProvider.MoveFile(mockBucketName, mockFileName, mockBucketName, mockFileName)
-	assert.NotNil(t, err)
+	assert.Error(t, provider.UploadStream(mockBucketName, mockFileName, strings.NewReader("Hello, Reader!")))
+	_, err := provider.ListFiles(mockBucketName, mockFileName)
+	assert.Error(t, err)
+	assert.Error(t, provider.MoveFile(mockBucketName, mockFileName, mockBucketName, mockFileName))
 }
 
 func newFakeS3Provider(t *testing.T, handler http.HandlerFunc) *s3PersistenceProvider {

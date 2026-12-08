@@ -20,79 +20,6 @@ var (
 	client *ssm.SSM
 )
 
-/*
-func UpdateParameter(environment string, appName string, name string, value string) error {
-	client, err := getSSMClient()
-	if err != nil {
-		log.Printf("Error getting ssm client: %v", err)
-		return err
-	}
-
-	paramsPath := strings.ToLower(fmt.Sprintf("/%s/%s/%s", environment, appName, name))
-
-	params := &ssm.PutParameterInput{
-		Name:      aws.String(paramsPath),
-		Value:     aws.String(value),
-		Type:      aws.String("SecureString"),
-		Overwrite: aws.Bool(true),
-	}
-
-	_, err = client.PutParameter(params)
-	if err != nil {
-		fmt.Println("Error updating parameter:", err)
-		return err
-	}
-
-	return nil
-}
-
-func DeleteParameter(environment string, appName string, name string) error {
-	client, err := getSSMClient()
-	if err != nil {
-		log.Printf("Error getting ssm client: %v", err)
-		return err
-	}
-
-	paramsPath := strings.ToLower(fmt.Sprintf("/%s/%s/%s", environment, appName, name))
-
-	params := &ssm.DeleteParameterInput{
-		Name: aws.String(paramsPath),
-	}
-
-	_, err = client.DeleteParameter(params)
-	if err != nil {
-		fmt.Println("Error deleting parameter:", err)
-		return err
-	}
-
-	return nil
-}
-func CreateParameter(environment string, appName string, name string, value string) error {
-	client, err := getSSMClient()
-	if err != nil {
-		log.Printf("Error getting ssm client: %v", err)
-		return err
-	}
-
-	paramsPath := strings.ToLower(fmt.Sprintf("/%s/%s/%s", environment, appName, name))
-
-	params := &ssm.PutParameterInput{
-		Name:      aws.String(paramsPath),
-		Value:     aws.String(value),
-		Type:      aws.String("SecureString"),
-		Overwrite: aws.Bool(true),
-	}
-
-	_, err = client.PutParameter(params)
-	if err != nil {
-		fmt.Println("Error creating parameter:", err)
-		return err
-	}
-
-	return nil
-}
-*/
-
 func LoadParameters(environment string, appName string) error {
 	client, err := getSSMClient()
 	if err != nil {
@@ -116,7 +43,10 @@ func LoadParameters(environment string, appName string) error {
 	}
 	for result.Parameters != nil && len(result.Parameters) > 0 {
 		for _, param := range result.Parameters {
-			os.Setenv(strings.ToUpper(filepath.Base(*param.Name)), *param.Value)
+			name := strings.ToUpper(filepath.Base(*param.Name))
+			if err := os.Setenv(name, *param.Value); err != nil {
+				return fmt.Errorf("setting the environment variable %s: %w", name, err)
+			}
 		}
 		if result.NextToken == nil {
 			break

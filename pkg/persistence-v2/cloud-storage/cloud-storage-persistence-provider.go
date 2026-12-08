@@ -88,13 +88,16 @@ func (p *gcpPersistenceProvider) DownloadFile(bucketName string, itemFile string
 
 	file, err := os.Create(filename)
 	if err != nil {
-		return file, err
+		return nil, errors.Join(err, reader.Close())
 	}
 
-	defer file.Close()
 	_, err = io.Copy(file, reader)
+	err = errors.Join(err, reader.Close(), file.Close())
+	if err != nil {
+		return nil, errors.Join(err, os.Remove(file.Name()))
+	}
 
-	return file, err
+	return file, nil
 }
 
 func (p *gcpPersistenceProvider) DeleteFile(bucketName string, itemFile string) error {

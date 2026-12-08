@@ -112,11 +112,10 @@ func (r *DynamoRepository[T]) Create(entity T) (*T, error) {
 
 func (r *DynamoRepository[T]) Update(entity T) (*T, error) {
 	item, err := dynamodbattribute.MarshalMap(entity)
-	item["UpdatedAt"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
-
 	if err != nil {
 		return nil, err
 	}
+	item["UpdatedAt"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
 
 	input := &dynamodb.PutItemInput{
 		Item:      item,
@@ -145,10 +144,10 @@ func (r *DynamoRepository[T]) SoftDelete(id map[string]string) error {
 		return err
 	}
 	item, err := dynamodbattribute.MarshalMap(*t)
-	item["DeletedAt"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
 	if err != nil {
 		return err
 	}
+	item["DeletedAt"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
 	input := &dynamodb.PutItemInput{
 		Item:      item,
 		TableName: r.tableName,
