@@ -9,13 +9,13 @@ import (
 	"github.com/aludrey/go-aludrey-libs/pkg/secret"
 )
 
+// secretReader es la firma de secret.GetSecretValue, inyectable en tests.
+type secretReader func(environment string, appName string, secretName string, region string) (string, error)
+
 var (
 	ErrSecretMissingFilename = errors.New("bigquery: credentials secret is missing filename")
 	ErrSecretMissingContent  = errors.New("bigquery: credentials secret is missing content")
 )
-
-// secretReader es la firma de secret.GetSecretValue, inyectable en tests.
-type secretReader func(environment string, appName string, secretName string, region string) (string, error)
 
 // CredentialsFromSecret lee de AWS Secrets Manager (vía pkg/secret) el secreto
 // con el key del service account y devuelve el JSON del key listo para

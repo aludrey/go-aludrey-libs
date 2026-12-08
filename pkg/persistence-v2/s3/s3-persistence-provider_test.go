@@ -273,7 +273,7 @@ func TestIsS3NotFound(t *testing.T) {
 	assert.False(t, isS3NotFound(nil))
 }
 
-func TestS3OpenObject(t *testing.T) {
+func TestS3OpenFile(t *testing.T) {
 	provider := newFakeS3Provider(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/bucket/dir/a.bin" {
 			w.Header().Set("Content-Type", "text/plain")
@@ -286,43 +286,41 @@ func TestS3OpenObject(t *testing.T) {
 		_, _ = w.Write([]byte(noSuchKeyXML))
 	})
 
-	object, err := provider.OpenObject(context.Background(), "bucket", "dir/a.bin")
+	reader, err := provider.OpenFile(context.Background(), "bucket", "dir/a.bin")
 
 	require.NoError(t, err)
-	defer object.Body.Close()
-	data, err := io.ReadAll(object.Body)
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
 	require.NoError(t, err)
 	assert.Equal(t, "hello", string(data))
-	assert.Equal(t, "text/plain", object.ContentType)
-	assert.Equal(t, int64(5), object.Size)
 }
 
-func TestS3OpenObjectNotFound(t *testing.T) {
+func TestS3OpenFileNotFound(t *testing.T) {
 	provider := newFakeS3Provider(t, objectHandler("hello"))
 
-	object, err := provider.OpenObject(context.Background(), "bucket", "dir/missing.bin")
+	reader, err := provider.OpenFile(context.Background(), "bucket", "dir/missing.bin")
 
-	assert.Nil(t, object)
+	assert.Nil(t, reader)
 	assert.ErrorIs(t, err, persistence.ErrObjectNotFound)
 }
 
-func TestS3OpenObjectServerErrorIsNotNotFound(t *testing.T) {
+func TestS3OpenFileServerErrorIsNotNotFound(t *testing.T) {
 	provider := newFakeS3Provider(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 
-	_, err := provider.OpenObject(context.Background(), "bucket", "dir/a.bin")
+	_, err := provider.OpenFile(context.Background(), "bucket", "dir/a.bin")
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, persistence.ErrObjectNotFound)
 }
 
-func TestS3OpenObjectInvalidArguments(t *testing.T) {
-	provider := NewS3Provider("us-east-2")
+func TestS3OpenFileInvalidArguments(t *testing.T) {
+	provider := NewS3PersistenceProvider("us-east-2")
 
-	_, err := provider.OpenObject(context.Background(), "", "a")
+	_, err := provider.OpenFile(context.Background(), "", "a")
 	assert.ErrorIs(t, err, persistence.ErrInvalidArgument)
-	_, err = provider.OpenObject(context.Background(), "bucket", "")
+	_, err = provider.OpenFile(context.Background(), "bucket", "")
 	assert.ErrorIs(t, err, persistence.ErrInvalidArgument)
 }
 

@@ -7,6 +7,29 @@ Pre-Commit
 2) pre-commit install
 
 
+## Organización
+
+Cada paquete es un recurso de nube. Si el recurso existe en AWS y en GCP, el
+paquete define la interfaz común y cada nube la implementa en su subpaquete;
+la `factory` del paquete elige la implementación según `commons.Cloud`
+(`commons.CLOUD_AWS`, `commons.CLOUD_GCP`), así quien la usa no depende de la nube:
+
+| Recurso | Interfaz | AWS | GCP | Factory |
+|---|---|---|---|---|
+| Almacenamiento | `persistence-v2.PersistenceProvider` | `persistence-v2/s3` | `persistence-v2/cloud-storage` | `persistence-v2/factory` |
+| Colas | `queue.QueueProvider` | `queue/sqs` | (pendiente: Pub/Sub) | `queue/factory` |
+| Data warehouse | `bigquery.Provider`, `bigquery.Client` | — | `bigquery` | — |
+| Parámetros, secretos, KMS, DynamoDB | funciones del paquete | `parameter`, `secret`, `kms`, `repository` | — | — |
+
+Los recursos que sólo existen en una nube (BigQuery en GCP; Parameter Store,
+Secrets Manager, KMS y DynamoDB en AWS) no tienen factory hasta que haga falta
+la otra nube.
+
+```go
+storage, err := persistencefactory.New(persistencefactory.Config{Cloud: commons.CLOUD_AWS, AwsRegion: "us-east-2"})
+queues, err := queuefactory.New(queuefactory.Config{Cloud: commons.CLOUD_AWS, AwsRegion: "us-east-2"})
+```
+
 ## Queue:
 
 #### func SendMessage(ctx context.Context, queueURL string, message string, delaySeconds int64) error
@@ -95,17 +118,19 @@ Retorna cantidad de mensajes y un error si la operación de recuperación falla.
 
 
 ----
-#### Funciones con contexto
+#### QueueProvider
 
-Respetan la cancelación de `ctx`; las anteriores se mantienen sin cambios.
+Las funciones de arriba quedan como `Deprecated`: no reciben `ctx` y devuelven tipos del SDK de SQS. Para código nuevo, `queue.QueueProvider` (`factory.New` o `sqs.NewSQSQueueProvider(region)`) ofrece, todas con `ctx`:
 
-- `ReceiveMessages(ctx, queueURL, queue.ReceiveOptions{MaxNumberOfMessages, VisibilityTimeout, WaitTimeSeconds}) ([]*sqs.Message, error)`: lectura con long polling (`WaitTimeSeconds` de 0 a 20). Con `VisibilityTimeout` 0 los mensajes se leen sin ocultarlos a otros consumidores.
-- `ApproximateMessageCount(ctx, queueURL) (int64, error)`: cantidad aproximada de mensajes visibles.
-- `ChangeMessageVisibility(ctx, queueURL, receiptHandle, visibilityTimeout) error`: extiende o libera (con 0) la visibilidad de un mensaje leído.
-- `DeleteMessageWithContext(ctx, queueURL, receiptHandle) error`.
+- `QueueURL(ctx, queueName)`: URL de una cola por su nombre.
+- `SendMessage(ctx, queueURL, body, delaySeconds)`.
+- `ReceiveMessages(ctx, queueURL, queue.ReceiveOptions{MaxNumberOfMessages, VisibilityTimeout, WaitTimeSeconds}) ([]queue.Message, error)`: lectura con long polling (`WaitTimeSeconds` de 0 a 20). Con `VisibilityTimeout` 0 los mensajes se leen sin ocultarlos a otros consumidores.
+- `ApproximateMessageCount(ctx, queueURL)`: cantidad aproximada de mensajes visibles (`queue.ErrInvalidMessageCount` si la nube no informa un número).
+- `ChangeMessageVisibility(ctx, queueURL, receiptHandle, visibilityTimeout)`: extiende o libera (con 0) la visibilidad de un mensaje leído.
+- `DeleteMessage(ctx, queueURL, receiptHandle)`.
 
 ```go
-        messages, err := aludrey_queue.ReceiveMessages(ctx, queueURL, aludrey_queue.ReceiveOptions{MaxNumberOfMessages: 10, WaitTimeSeconds: 2})
+        messages, err := queues.ReceiveMessages(ctx, queueURL, queue.ReceiveOptions{MaxNumberOfMessages: 10, WaitTimeSeconds: 2})
 ```
 
 #### func GetQueueURL(queueName string) (string, error)
@@ -253,7 +278,7 @@ Mueve el archivo <i>test.txt</i> del bucket <i>ejemplo-s3</i> al archivo <i>text
 
 ## Persistence v2 (S3 y Cloud Storage)
 
-`pkg/persistence-v2` expone la interfaz `persistencev2.PersistenceProvider`, implementada para S3 en `pkg/persistence-v2/s3` (`s3.NewS3PersistenceProvider(region)`) y para Cloud Storage en `pkg/persistence-v2/cloud-storage` (`cloudstorage.NewGCPPersistenceProvider(config)`). Además de `DownloadFile`, `DeleteFile`, `UploadLocalFile`, `UploadStream`, `ListFiles`, `MoveFile` y `CopyFile`, incluye los métodos descritos abajo.
+`pkg/persistence-v2` expone la interfaz `persistencev2.PersistenceProvider`, implementada para S3 en `pkg/persistence-v2/s3` (`s3.NewS3PersistenceProvider(region)`) y para Cloud Storage en `pkg/persistence-v2/cloud-storage` (`cloudstorage.NewGCPPersistenceProvider(config)`). El almacenamiento de una nube cualquiera se obtiene con `factory.New(factory.Config{...})`. Además de `OpenFile`, `DownloadFile`, `DeleteFile`, `UploadLocalFile`, `UploadStream`, `ListFiles`, `MoveFile` y `CopyFile`, incluye los métodos descritos abajo.
 
 Errores comunes (comparar con `errors.Is`):
 - `persistencev2.ErrObjectNotFound`: el objeto no existe.
@@ -263,9 +288,9 @@ Errores comunes (comparar con `errors.Is`):
 **Paginación**: `ListObjects` y `ListFiles` recorren todas las páginas del listado (S3 devuelve como mucho 1000 objetos por página), así que devuelven todos los objetos bajo el prefijo. Un bucket vacío o un prefijo sin objetos devuelven una lista vacía, no un error.
 
 ----
-#### OpenObject (sólo S3)
+#### OpenFile(ctx context.Context, repoName string, filePath string) (io.ReadCloser, error)
 
-`s3.NewS3Provider(region)` devuelve `s3.Provider`, que agrega a `PersistenceProvider` el método `OpenObject(ctx, bucket, key) (*persistencev2.OpenedObject, error)`: abre el objeto como stream (`Body`, a cerrar por quien llama, `ContentType`, `Size`) sin cargarlo en memoria. Un objeto inexistente devuelve `ErrObjectNotFound`. `MoveFile` y `CopyFile` escapan la clave de origen, así que admiten espacios, `+` y caracteres no ASCII.
+Abre el objeto como stream, sin escribirlo en disco ni cargarlo en memoria; quien llama cierra el reader. Igual en S3 y Cloud Storage: un objeto inexistente devuelve un error que envuelve `ErrObjectNotFound` (en Cloud Storage también `cloudstorage.ErrFileNotFound`). `MoveFile` y `CopyFile` de S3 escapan la clave de origen, así que admiten espacios, `+` y caracteres no ASCII.
 
 #### ListObjects(repoName string, prefix string) ([]persistencev2.ObjectInfo, error)
 ----
@@ -332,11 +357,11 @@ En S3 firma con SigV4 usando las credenciales del proceso. En Cloud Storage firm
 
 ## Parameter:
 
-#### func LoadParameters(evironment string, appName string) error
+#### func LoadParameters(environment string, appName string) error
 ----
   
 ### Parámetros:
-- evironment: Se refiere al ambiente de despliegue.
+- environment: Se refiere al ambiente de despliegue.
 - appName: Nombre de la aplicación.
   
 ### Devuelve:
@@ -351,11 +376,11 @@ LoadParameters busca en los Parameter Store de la nube aquellos cuyo nombre cont
 Crea las variables de entorno bajo el camino <i>/DEV/TEST_APP</i> con el nombre y valor asignados en el Parameter Store.
 
 ----
-#### CreateParameter(evironment string, appName string, name string, value string) error
+#### CreateParameter(environment string, appName string, name string, value string) error
 ----
 
 ### Parámetros
-- evironment: Se refiere al ambiente de despliegue.
+- environment: Se refiere al ambiente de despliegue.
 - appName: Nombre de la aplicación.
 - name: Es la llave del parámetro
 - value: El valor del parámetro
@@ -372,11 +397,11 @@ CreateParameter crea un parámetro en el Parameter Store con el prefijo formado 
 Crea un parámetro con prefijo <i>/DEV/TEST_APP/PORT</i> y valor <i>8080</i>
 
 ----
-#### DeleteParameter(evironment string, appName string, name string) error
+#### DeleteParameter(environment string, appName string, name string) error
 ----
 
 ### Parámetros
-- evironment: Se refiere al ambiente de despliegue.
+- environment: Se refiere al ambiente de despliegue.
 - appName: Nombre de la aplicación.
 - name: Es la llave del parámetro.
 
@@ -392,11 +417,11 @@ DeleteParameter elimina el parámetro en el Parameter Store con el prefijo forma
 Elimina el parámetro con prefijo <i>/DEV/TEST_APP/PORT</i>
 
 ----
-#### UpdateParameter(evironment string, appName string, name string, value string) error
+#### UpdateParameter(environment string, appName string, name string, value string) error
 ----
 
 ### Parámetros
-- evironment: Se refiere al ambiente de despliegue.
+- environment: Se refiere al ambiente de despliegue.
 - appName: Nombre de la aplicación.
 - name: Es la llave del parámetro
 - value: El valor del parámetro
@@ -866,7 +891,7 @@ Lee de AWS Secrets Manager (vía `pkg/secret`) el secreto con payload `{"filenam
 `Loader`:
 - `TableExists(ctx, datasetID, tableID) (bool, error)`.
 - `LoadCSVFromGCS(ctx, LoadCSVRequest) (LoadResult, error)`: lanza el job de carga **sin esperar**. BigQuery lee el objeto directo de `gs://` (el servicio no descarga el archivo). Todas las columnas son `STRING`, nombradas desde el encabezado con `ColumnNames` (caracteres inválidos → `_`, duplicados → `_2`, `_3`, ...). La tabla se crea si no existe y la carga falla si ya tiene datos (`WRITE_EMPTY`): nunca sobreescribe ni agrega. Un CSV sin encabezado falla con `ErrEmptyHeader` y uno con encabezado mal formado (comillas) con `ErrInvalidHeader`, para que el servicio distinga un archivo defectuoso de una falla de red.
-- `LoadFromGCS(ctx, LoadRequest) (JobInfo, error)`: carga archivos de Cloud Storage (NDJSON por defecto, Avro o Parquet) con schema tipado en una tabla que se crea si no existe. `WriteMode` (`WriteAppend` por defecto, `WriteTruncate`, `WriteEmpty`), `Partitioning` por tiempo y hasta 4 `ClusteringFields`. Lanza el job **sin esperar**: esperar con `WaitJob`. Los pedidos inválidos fallan antes de llamar a BigQuery (`ErrEmptySourceURIs`, `ErrEmptySchema`, `ErrInvalidWriteMode`, ...).
+- `LoadFromGCS(ctx, LoadRequest) (JobInfo, error)`: carga archivos de Cloud Storage (`SOURCE_FORMAT_JSON` NDJSON por defecto, `SOURCE_FORMAT_AVRO` o `SOURCE_FORMAT_PARQUET`) con schema tipado en una tabla que se crea si no existe. `WriteMode` (`WRITE_APPEND` por defecto, `WRITE_TRUNCATE`, `WRITE_EMPTY`), `Partitioning` por tiempo y hasta 4 `ClusteringFields`. Lanza el job **sin esperar**: esperar con `WaitJob`. Los pedidos inválidos fallan antes de llamar a BigQuery (`ErrEmptySourceURIs`, `ErrEmptySchema`, `ErrInvalidWriteMode`, ...).
 - `JobStatus(ctx, JobRef)` / `WaitJob(ctx, JobRef)`: estado actual o final (un job fallido no es error de `WaitJob`, se informa en `JobInfo.Err`). `JobInfo.ErrorDetails` trae hasta 20 errores puntuales de BigQuery (fila, columna, ubicación): `Err` suele ser un resumen genérico y el detalle para corregir el archivo está ahí.
 
 **Idempotencia**: el ID del job se deriva de bucket + objeto + *generation* del objeto + número de intento. BigQuery rechaza IDs repetidos, así que reintentar la misma versión del archivo devuelve el job existente (`LoadResult.Reused = true`) en lugar de cargar dos veces; si ese job falló, se usa el siguiente intento (hasta 5, luego `ErrLoadAttemptsExhausted`). Re-subir el archivo cambia la generation y habilita una carga nueva.

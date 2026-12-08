@@ -25,31 +25,13 @@ type s3PersistenceProvider struct {
 	region       string
 }
 
-// Provider es el PersistenceProvider de S3 más las operaciones que sólo
-// ofrece esta implementación.
-type Provider interface {
-	persistence.PersistenceProvider
-	// OpenObject abre el objeto para leerlo en streaming, sin escribirlo en
-	// disco (DownloadFile lo escribe en el directorio de trabajo, lo que no
-	// sirve para lecturas concurrentes ni para responder un request). Quien
-	// llama debe cerrar Body. Si el objeto no existe devuelve un error que
-	// envuelve persistence.ErrObjectNotFound.
-	OpenObject(ctx context.Context, bucketName string, fileKey string) (*persistence.OpenedObject, error)
-}
-
 func NewS3PersistenceProvider(region string) persistence.PersistenceProvider {
-	return NewS3Provider(region)
-}
-
-// NewS3Provider es NewS3PersistenceProvider con el tipo Provider, para usar
-// además OpenObject.
-func NewS3Provider(region string) Provider {
 	return &s3PersistenceProvider{
 		region: region,
 	}
 }
 
-func (p *s3PersistenceProvider) OpenObject(ctx context.Context, bucketName string, fileKey string) (*persistence.OpenedObject, error) {
+func (p *s3PersistenceProvider) OpenFile(ctx context.Context, bucketName string, fileKey string) (io.ReadCloser, error) {
 	if err := persistence.ValidateObjectRef(bucketName, fileKey); err != nil {
 		return nil, err
 	}
@@ -71,33 +53,7 @@ func (p *s3PersistenceProvider) OpenObject(ctx context.Context, bucketName strin
 		return nil, fmt.Errorf("getting %s: %w", location, err)
 	}
 
-	return &persistence.OpenedObject{
-		Body:        output.Body,
-		ContentType: aws.StringValue(output.ContentType),
-		Size:        aws.Int64Value(output.ContentLength),
-	}, nil
-}
-
-func (p *s3PersistenceProvider) createS3Client() error {
-	s3Session, err := session.NewSession(&aws.Config{
-		Region: aws.String(p.region),
-	})
-	if err != nil {
-		return err
-	}
-
-	p.s3Downloader = s3manager.NewDownloader(s3Session)
-	p.s3Client = s3.New(s3Session)
-
-	return nil
-}
-
-func (p *s3PersistenceProvider) validateInit() error {
-	if p.s3Downloader == nil || p.s3Client == nil {
-		return p.createS3Client()
-	}
-
-	return nil
+	return output.Body, nil
 }
 
 func (p *s3PersistenceProvider) DownloadFile(bucketName string, itemFile string) (*os.File, error) {
@@ -281,15 +237,6 @@ func (p *s3PersistenceProvider) PresignDownloadURL(bucketName string, itemFile s
 	return url, expiresAt, nil
 }
 
-// GetObject responde NoSuchKey; las operaciones sin cuerpo (HeadObject), NotFound.
-func isS3NotFound(err error) bool {
-	var awsErr awserr.Error
-	if !errors.As(err, &awsErr) {
-		return false
-	}
-	return awsErr.Code() == s3.ErrCodeNoSuchKey || awsErr.Code() == "NotFound"
-}
-
 func (p *s3PersistenceProvider) MoveFile(bucketName string, itemFile string, destBucketName string, destItemFile string) error {
 	err := p.CopyFile(bucketName, itemFile, destBucketName, destItemFile)
 	if err != nil {
@@ -304,7 +251,7 @@ func (p *s3PersistenceProvider) MoveFile(bucketName string, itemFile string, des
 	return nil
 }
 
-func (p *s3PersistenceProvider) CopyFile(souceBucketName string, sourceFileKe string, destBucketName string, destFileKey string) error {
+func (p *s3PersistenceProvider) CopyFile(sourceBucketName string, sourceFileKey string, destBucketName string, destFileKey string) error {
 	err := p.validateInit()
 	if err != nil {
 		return err
@@ -312,7 +259,7 @@ func (p *s3PersistenceProvider) CopyFile(souceBucketName string, sourceFileKe st
 
 	_, err = p.s3Client.CopyObject(&s3.CopyObjectInput{
 		Bucket:     aws.String(destBucketName),
-		CopySource: aws.String(copySource(souceBucketName, sourceFileKe)),
+		CopySource: aws.String(copySource(sourceBucketName, sourceFileKey)),
 		Key:        aws.String(destFileKey),
 	})
 
@@ -321,6 +268,37 @@ func (p *s3PersistenceProvider) CopyFile(souceBucketName string, sourceFileKe st
 	}
 
 	return nil
+}
+
+func (p *s3PersistenceProvider) createS3Client() error {
+	s3Session, err := session.NewSession(&aws.Config{
+		Region: aws.String(p.region),
+	})
+	if err != nil {
+		return err
+	}
+
+	p.s3Downloader = s3manager.NewDownloader(s3Session)
+	p.s3Client = s3.New(s3Session)
+
+	return nil
+}
+
+func (p *s3PersistenceProvider) validateInit() error {
+	if p.s3Downloader == nil || p.s3Client == nil {
+		return p.createS3Client()
+	}
+
+	return nil
+}
+
+// GetObject responde NoSuchKey; las operaciones sin cuerpo (HeadObject), NotFound.
+func isS3NotFound(err error) bool {
+	var awsErr awserr.Error
+	if !errors.As(err, &awsErr) {
+		return false
+	}
+	return awsErr.Code() == s3.ErrCodeNoSuchKey || awsErr.Code() == "NotFound"
 }
 
 // copySource arma el CopySource de CopyObject, que S3 espera URL-encodeado:

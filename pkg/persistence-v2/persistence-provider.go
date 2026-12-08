@@ -1,6 +1,7 @@
 package persistencev2
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,13 @@ import (
 	"strconv"
 	"time"
 )
+
+type ObjectInfo struct {
+	Key          string
+	Size         int64
+	LastModified time.Time
+	ETag         string
+}
 
 // MaxPresignTTL es el máximo que admiten S3 (SigV4) y Cloud Storage (V4).
 const MaxPresignTTL = 7 * 24 * time.Hour
@@ -19,22 +27,14 @@ var (
 	ErrInvalidArgument = errors.New("persistencev2: invalid argument")
 )
 
-type ObjectInfo struct {
-	Key          string
-	Size         int64
-	LastModified time.Time
-	ETag         string
-}
-
-// OpenedObject es un objeto abierto para leerlo en streaming. Quien lo abre
-// debe cerrar Body.
-type OpenedObject struct {
-	Body        io.ReadCloser
-	ContentType string
-	Size        int64
-}
-
+// PersistenceProvider es el almacenamiento de objetos, igual en S3 y en
+// Cloud Storage: cada nube lo implementa en su subpaquete y factory.New
+// elige cuál según la configuración.
 type PersistenceProvider interface {
+	// OpenFile abre el objeto para leerlo en streaming, sin escribirlo en
+	// disco ni cargarlo en memoria. Quien llama cierra el reader. Si el
+	// objeto no existe el error envuelve ErrObjectNotFound.
+	OpenFile(ctx context.Context, repoName string, filePath string) (io.ReadCloser, error)
 	DownloadFile(repoName string, filePath string) (*os.File, error)
 	DeleteFile(repoName string, filePath string) error
 	UploadLocalFile(repoName string, filePath string, localPath string) error

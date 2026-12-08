@@ -11,8 +11,19 @@ import (
 	"google.golang.org/api/option"
 )
 
+type provider struct {
+	client *bq.Client
+	// now es el reloj de created_at.
+	now func() time.Time
+}
+
+// rowIterator adapta *bq.RowIterator a Rows.
+type rowIterator struct {
+	it *bq.RowIterator
+}
+
 var (
-	ErrEmptyProjectID   = errors.New("bigquery: projectID is required")
+	ErrEmptyProjectID   = errors.New("bigquery: projectId is required")
 	ErrEmptyCredentials = errors.New("bigquery: credentialsJSON is required")
 	// ErrNoRows se devuelve cuando una query escalar no produce ninguna fila.
 	ErrNoRows = errors.New("bigquery: query returned no rows")
@@ -59,33 +70,27 @@ type Provider interface {
 	Close() error
 }
 
-type provider struct {
-	client *bq.Client
-	// now es el reloj de created_at.
-	now func() time.Time
-}
-
 // NewProvider construye el cliente una única vez, con context.Background() y
 // las credenciales del service account en memoria (JSON crudo, tal como sale
 // de Secrets Manager — ver CredentialsFromSecret), y lo retiene. El key
 // nunca toca disco.
-func NewProvider(projectID string, credentialsJSON string) (Provider, error) {
-	p, err := newProvider(projectID, credentialsJSON)
+func NewProvider(projectId string, credentialsJSON string) (Provider, error) {
+	p, err := newProvider(projectId, credentialsJSON)
 	if err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-func newProvider(projectID string, credentialsJSON string) (*provider, error) {
-	if projectID == "" {
+func newProvider(projectId string, credentialsJSON string) (*provider, error) {
+	if projectId == "" {
 		return nil, ErrEmptyProjectID
 	}
 	if credentialsJSON == "" {
 		return nil, ErrEmptyCredentials
 	}
 
-	client, err := bq.NewClient(context.Background(), projectID, option.WithCredentialsJSON([]byte(credentialsJSON)))
+	client, err := bq.NewClient(context.Background(), projectId, option.WithCredentialsJSON([]byte(credentialsJSON)))
 	if err != nil {
 		return nil, fmt.Errorf("bigquery: creating client: %w", err)
 	}
@@ -131,6 +136,14 @@ func (p *provider) Insert(ctx context.Context, table string, values []Param) (In
 	return result, nil
 }
 
+func (p *provider) Close() error {
+	return p.client.Close()
+}
+
+func (r rowIterator) Next(dst any) error { return r.it.Next(dst) }
+
+func (r rowIterator) Schema() Schema { return r.it.Schema }
+
 // runDML ejecuta un statement DML, espera el job y devuelve las filas
 // afectadas.
 func (p *provider) runDML(ctx context.Context, sql string, params []Param) (int64, error) {
@@ -148,10 +161,6 @@ func (p *provider) runDML(ctx context.Context, sql string, params []Param) (int6
 		return 0, err
 	}
 	return affectedRows(status)
-}
-
-func (p *provider) Close() error {
-	return p.client.Close()
 }
 
 // affectedRows interpreta el estado final de un job DML. Separado de Exec
@@ -195,11 +204,3 @@ func scalarInt64(rows Rows) (int64, error) {
 	}
 	return count, nil
 }
-
-// rowIterator adapta *bq.RowIterator a Rows.
-type rowIterator struct {
-	it *bq.RowIterator
-}
-
-func (r rowIterator) Next(dst any) error { return r.it.Next(dst) }
-func (r rowIterator) Schema() Schema     { return r.it.Schema }

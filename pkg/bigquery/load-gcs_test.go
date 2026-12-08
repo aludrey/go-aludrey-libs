@@ -13,8 +13,8 @@ func validLoadRequest() LoadRequest {
 	return LoadRequest{
 		SourceURIs: []string{"gs://bucket/dir/file.json"},
 		Schema:     Schema{{Name: "ID", Type: bq.StringFieldType}},
-		DatasetID:  "dataset",
-		TableID:    "table",
+		DatasetId:  "dataset",
+		TableId:    "table",
 	}
 }
 
@@ -22,8 +22,8 @@ func TestValidateLoadFromGCSDefaults(t *testing.T) {
 	format, mode, err := validateLoadFromGCS(validLoadRequest())
 
 	require.NoError(t, err)
-	assert.Equal(t, SourceFormatJSON, format)
-	assert.Equal(t, WriteAppend, mode)
+	assert.Equal(t, SOURCE_FORMAT_JSON, format)
+	assert.Equal(t, WRITE_APPEND, mode)
 }
 
 func TestValidateLoadFromGCSErrors(t *testing.T) {
@@ -34,8 +34,8 @@ func TestValidateLoadFromGCSErrors(t *testing.T) {
 	}{
 		{"no sources", func(r *LoadRequest) { r.SourceURIs = nil }, ErrEmptySourceURIs},
 		{"bad source", func(r *LoadRequest) { r.SourceURIs = []string{"s3://bucket/file"} }, ErrInvalidSourceURI},
-		{"no dataset", func(r *LoadRequest) { r.DatasetID = "" }, ErrEmptyDatasetID},
-		{"no table", func(r *LoadRequest) { r.TableID = "" }, ErrEmptyTableID},
+		{"no dataset", func(r *LoadRequest) { r.DatasetId = "" }, ErrEmptyDatasetID},
+		{"no table", func(r *LoadRequest) { r.TableId = "" }, ErrEmptyTableID},
 		{"json without schema", func(r *LoadRequest) { r.Schema = nil }, ErrEmptySchema},
 		{"unknown format", func(r *LoadRequest) { r.Format = "XML" }, ErrInvalidSourceFormat},
 		{"unknown mode", func(r *LoadRequest) { r.WriteMode = "MERGE" }, ErrInvalidWriteMode},
@@ -56,7 +56,7 @@ func TestValidateLoadFromGCSErrors(t *testing.T) {
 }
 
 func TestValidateLoadFromGCSSelfDescribingFormatsNeedNoSchema(t *testing.T) {
-	for _, format := range []SourceFormat{SourceFormatAvro, SourceFormatParquet} {
+	for _, format := range []SourceFormat{SOURCE_FORMAT_AVRO, SOURCE_FORMAT_PARQUET} {
 		req := validLoadRequest()
 		req.Schema = nil
 		req.Format = format
@@ -71,10 +71,10 @@ func TestValidateLoadFromGCSSelfDescribingFormatsNeedNoSchema(t *testing.T) {
 func TestBuildGCSLoaderConfig(t *testing.T) {
 	req := validLoadRequest()
 	req.SourceURIs = append(req.SourceURIs, "gs://bucket/dir/other.json")
-	req.Partitioning = &Partitioning{Field: "FECHA", Type: PartitionDay}
+	req.Partitioning = &Partitioning{Field: "FECHA", Type: PARTITION_DAY}
 	req.ClusteringFields = []string{"A", "B"}
 
-	config := buildGCSLoaderConfig(req, SourceFormatJSON, WriteTruncate)
+	config := buildGCSLoaderConfig(req, SOURCE_FORMAT_JSON, WRITE_TRUNCATE)
 
 	assert.Equal(t, req.SourceURIs, config.source.URIs)
 	assert.Equal(t, bq.JSON, config.source.SourceFormat)
@@ -86,7 +86,7 @@ func TestBuildGCSLoaderConfig(t *testing.T) {
 }
 
 func TestBuildGCSLoaderConfigWithoutPartitionNorClustering(t *testing.T) {
-	config := buildGCSLoaderConfig(validLoadRequest(), SourceFormatParquet, WriteAppend)
+	config := buildGCSLoaderConfig(validLoadRequest(), SOURCE_FORMAT_PARQUET, WRITE_APPEND)
 
 	assert.Equal(t, bq.Parquet, config.source.SourceFormat)
 	assert.Equal(t, bq.WriteAppend, config.writeDisposition)
@@ -95,10 +95,10 @@ func TestBuildGCSLoaderConfigWithoutPartitionNorClustering(t *testing.T) {
 }
 
 func TestDriverConversions(t *testing.T) {
-	assert.Equal(t, bq.Avro, toDriverSourceFormat(SourceFormatAvro))
-	assert.Equal(t, bq.JSON, toDriverSourceFormat(SourceFormatJSON))
-	assert.Equal(t, bq.WriteEmpty, toDriverWriteDisposition(WriteEmpty))
-	assert.Equal(t, bq.WriteAppend, toDriverWriteDisposition(WriteAppend))
+	assert.Equal(t, bq.Avro, toDriverSourceFormat(SOURCE_FORMAT_AVRO))
+	assert.Equal(t, bq.JSON, toDriverSourceFormat(SOURCE_FORMAT_JSON))
+	assert.Equal(t, bq.WriteEmpty, toDriverWriteDisposition(WRITE_EMPTY))
+	assert.Equal(t, bq.WriteAppend, toDriverWriteDisposition(WRITE_APPEND))
 }
 
 func TestLoadFromGCSValidation(t *testing.T) {

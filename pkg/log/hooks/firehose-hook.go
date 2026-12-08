@@ -11,25 +11,6 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const (
-	firehoseKeyForEnv        = "env"
-	firehoseKeyForAppName    = "app"
-	firehoseKeyForTime       = "time"
-	firehoseKeyForLevel      = "level"
-	firehoseKeyForMessage    = "message"
-	firehoseKeyForCaller     = "caller"
-	firehoseKeyForStreamName = "stream_name"
-	firehoseRequestId        = "request_id"
-)
-
-var defaultLevels = []logrus.Level{
-	logrus.PanicLevel,
-	logrus.FatalLevel,
-	logrus.ErrorLevel,
-	logrus.WarnLevel,
-	logrus.InfoLevel,
-}
-
 type FirehoseHookConfig struct {
 	DefaultStreamName  string
 	Env                string
@@ -51,6 +32,25 @@ type FirehoseHook struct {
 	levels     []logrus.Level
 	addNewline bool
 	config     FirehoseHookConfig
+}
+
+const (
+	firehoseKeyForEnv        = "env"
+	firehoseKeyForAppName    = "app"
+	firehoseKeyForTime       = "time"
+	firehoseKeyForLevel      = "level"
+	firehoseKeyForMessage    = "message"
+	firehoseKeyForCaller     = "caller"
+	firehoseKeyForStreamName = "stream_name"
+	firehoseRequestId        = "request_id"
+)
+
+var defaultLevels = []logrus.Level{
+	logrus.PanicLevel,
+	logrus.FatalLevel,
+	logrus.ErrorLevel,
+	logrus.WarnLevel,
+	logrus.InfoLevel,
 }
 
 // New returns initialized logrus hook for Firehose with persistent Firehose logger.

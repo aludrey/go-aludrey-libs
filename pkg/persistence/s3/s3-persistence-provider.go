@@ -26,29 +26,6 @@ func NewS3PersistenceProvider(region string) persistence.PersistenceProvider {
 	}
 }
 
-func (p *s3PersistenceProvider) createS3Client(logger log.Logger) error {
-	s3Session, err := session.NewSession(&aws.Config{
-		Region: aws.String(p.region),
-	})
-	if err != nil {
-		logger.Error(fmt.Sprintf("Error creating session: %v", err))
-		return err
-	}
-
-	p.s3Downloader = s3manager.NewDownloader(s3Session)
-	p.s3Client = s3.New(s3Session)
-
-	return nil
-}
-
-func (p *s3PersistenceProvider) validateInit(logger log.Logger) error {
-	if p.s3Downloader == nil || p.s3Client == nil {
-		return p.createS3Client(logger)
-	}
-
-	return nil
-}
-
 func (p *s3PersistenceProvider) DownloadFile(logger log.Logger, bucketName string, itemFile string) (*os.File, error) {
 	err := p.validateInit(logger)
 	if err != nil {
@@ -190,6 +167,29 @@ func (p *s3PersistenceProvider) CopyFile(logger log.Logger, souceBucketName stri
 	if err != nil {
 		logger.Error(fmt.Sprintf("Unable to copy item %q, %v", sourceFileKe, err))
 		return err
+	}
+
+	return nil
+}
+
+func (p *s3PersistenceProvider) createS3Client(logger log.Logger) error {
+	s3Session, err := session.NewSession(&aws.Config{
+		Region: aws.String(p.region),
+	})
+	if err != nil {
+		logger.Error(fmt.Sprintf("Error creating session: %v", err))
+		return err
+	}
+
+	p.s3Downloader = s3manager.NewDownloader(s3Session)
+	p.s3Client = s3.New(s3Session)
+
+	return nil
+}
+
+func (p *s3PersistenceProvider) validateInit(logger log.Logger) error {
+	if p.s3Downloader == nil || p.s3Client == nil {
+		return p.createS3Client(logger)
 	}
 
 	return nil

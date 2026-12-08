@@ -13,6 +13,59 @@ import (
 // tabla existente, la partición y el clustering. Las funciones de este archivo
 // son puras (sin red); la ejecución contra GCP vive en loader.go.
 
+// SourceFormat es el formato de los archivos de una carga.
+type SourceFormat string
+
+// WriteMode indica qué hace la carga con los datos que la tabla ya tiene.
+type WriteMode string
+
+// PartitionType es la granularidad de una partición por tiempo.
+type PartitionType string
+
+// Partitioning particiona la tabla por tiempo. Field vacío particiona por
+// la hora de ingesta; si no, por esa columna DATE, DATETIME o TIMESTAMP.
+type Partitioning struct {
+	Field string
+	Type  PartitionType
+}
+
+// LoadRequest describe la carga de archivos de Cloud Storage en una tabla.
+type LoadRequest struct {
+	// SourceURIs son los archivos, con formato gs://<bucket>/<object>; se
+	// admite un comodín (*) en el nombre del objeto.
+	SourceURIs []string
+	// Format de los archivos. Vacío significa SOURCE_FORMAT_JSON.
+	Format SourceFormat
+	// Schema de la tabla. Obligatorio para JSON; Avro y Parquet lo traen
+	// en el archivo y si se indica tiene que coincidir.
+	Schema Schema
+	// DatasetId y TableId de la tabla destino; se crea si no existe.
+	DatasetId string
+	TableId   string
+	// WriteMode sobre una tabla con datos. Vacío significa WRITE_APPEND.
+	WriteMode WriteMode
+	// Partitioning de la tabla; sólo se aplica al crearla o al reemplazarla.
+	Partitioning *Partitioning
+	// ClusteringFields de la tabla (hasta cuatro); igual que Partitioning.
+	ClusteringFields []string
+	// JobId opcional: con un ID fijo un reintento de la misma carga choca con
+	// el job anterior en lugar de duplicarla. Vacío deja que BigQuery lo genere.
+	JobId string
+	// Labels que se adjuntan al job.
+	Labels map[string]string
+	// Location del job; vacío la resuelve BigQuery por la del dataset.
+	Location string
+}
+
+// gcsLoaderConfig arma la configuración del driver para la carga.
+type gcsLoaderConfig struct {
+	source            *bq.GCSReference
+	writeDisposition  bq.TableWriteDisposition
+	timePartitioning  *bq.TimePartitioning
+	clustering        *bq.Clustering
+	createDisposition bq.TableCreateDisposition
+}
+
 var (
 	// ErrEmptySourceURIs se devuelve cuando la carga no indica ningún archivo.
 	ErrEmptySourceURIs = errors.New("bigquery: at least one source URI is required")
@@ -29,76 +82,32 @@ var (
 	ErrTooManyClusteringFields = errors.New("bigquery: at most 4 clustering fields are allowed")
 )
 
-// maxClusteringFields es el máximo de columnas de clustering de BigQuery.
-const maxClusteringFields = 4
-
-// SourceFormat es el formato de los archivos de una carga.
-type SourceFormat string
+// MAX_CLUSTERING_FIELDS es el máximo de columnas de clustering de BigQuery.
+const MAX_CLUSTERING_FIELDS = 4
 
 const (
-	// SourceFormatJSON es JSON delimitado por líneas (NDJSON): un objeto por
+	// SOURCE_FORMAT_JSON es JSON delimitado por líneas (NDJSON): un objeto por
 	// línea, con las claves igual a las columnas sin distinguir mayúsculas.
-	SourceFormatJSON    SourceFormat = "NEWLINE_DELIMITED_JSON"
-	SourceFormatAvro    SourceFormat = "AVRO"
-	SourceFormatParquet SourceFormat = "PARQUET"
+	SOURCE_FORMAT_JSON    SourceFormat = "NEWLINE_DELIMITED_JSON"
+	SOURCE_FORMAT_AVRO    SourceFormat = "AVRO"
+	SOURCE_FORMAT_PARQUET SourceFormat = "PARQUET"
 )
-
-// WriteMode indica qué hace la carga con los datos que la tabla ya tiene.
-type WriteMode string
 
 const (
-	// WriteAppend agrega las filas a las existentes.
-	WriteAppend WriteMode = "APPEND"
-	// WriteTruncate reemplaza el contenido de la tabla por el del archivo.
-	WriteTruncate WriteMode = "TRUNCATE"
-	// WriteEmpty falla si la tabla ya tiene datos.
-	WriteEmpty WriteMode = "EMPTY"
+	// WRITE_APPEND agrega las filas a las existentes.
+	WRITE_APPEND WriteMode = "APPEND"
+	// WRITE_TRUNCATE reemplaza el contenido de la tabla por el del archivo.
+	WRITE_TRUNCATE WriteMode = "TRUNCATE"
+	// WRITE_EMPTY falla si la tabla ya tiene datos.
+	WRITE_EMPTY WriteMode = "EMPTY"
 )
-
-// PartitionType es la granularidad de una partición por tiempo.
-type PartitionType string
 
 const (
-	PartitionHour  PartitionType = "HOUR"
-	PartitionDay   PartitionType = "DAY"
-	PartitionMonth PartitionType = "MONTH"
-	PartitionYear  PartitionType = "YEAR"
+	PARTITION_HOUR  PartitionType = "HOUR"
+	PARTITION_DAY   PartitionType = "DAY"
+	PARTITION_MONTH PartitionType = "MONTH"
+	PARTITION_YEAR  PartitionType = "YEAR"
 )
-
-// Partitioning particiona la tabla por tiempo. Field vacío particiona por
-// la hora de ingesta; si no, por esa columna DATE, DATETIME o TIMESTAMP.
-type Partitioning struct {
-	Field string
-	Type  PartitionType
-}
-
-// LoadRequest describe la carga de archivos de Cloud Storage en una tabla.
-type LoadRequest struct {
-	// SourceURIs son los archivos, con formato gs://<bucket>/<object>; se
-	// admite un comodín (*) en el nombre del objeto.
-	SourceURIs []string
-	// Format de los archivos. Vacío significa SourceFormatJSON.
-	Format SourceFormat
-	// Schema de la tabla. Obligatorio para JSON; Avro y Parquet lo traen
-	// en el archivo y si se indica tiene que coincidir.
-	Schema Schema
-	// DatasetID y TableID de la tabla destino; se crea si no existe.
-	DatasetID string
-	TableID   string
-	// WriteMode sobre una tabla con datos. Vacío significa WriteAppend.
-	WriteMode WriteMode
-	// Partitioning de la tabla; sólo se aplica al crearla o al reemplazarla.
-	Partitioning *Partitioning
-	// ClusteringFields de la tabla (hasta cuatro); igual que Partitioning.
-	ClusteringFields []string
-	// JobID opcional: con un ID fijo un reintento de la misma carga choca con
-	// el job anterior en lugar de duplicarla. Vacío deja que BigQuery lo genere.
-	JobID string
-	// Labels que se adjuntan al job.
-	Labels map[string]string
-	// Location del job; vacío la resuelve BigQuery por la del dataset.
-	Location string
-}
 
 // validateLoadFromGCS chequea el pedido y devuelve el formato y el modo
 // resueltos.
@@ -111,58 +120,49 @@ func validateLoadFromGCS(req LoadRequest) (SourceFormat, WriteMode, error) {
 			return "", "", err
 		}
 	}
-	if req.DatasetID == "" {
+	if req.DatasetId == "" {
 		return "", "", ErrEmptyDatasetID
 	}
-	if req.TableID == "" {
+	if req.TableId == "" {
 		return "", "", ErrEmptyTableID
 	}
 
 	format := req.Format
 	if format == "" {
-		format = SourceFormatJSON
+		format = SOURCE_FORMAT_JSON
 	}
 	switch format {
-	case SourceFormatJSON:
+	case SOURCE_FORMAT_JSON:
 		if len(req.Schema) == 0 {
 			return "", "", ErrEmptySchema
 		}
-	case SourceFormatAvro, SourceFormatParquet:
+	case SOURCE_FORMAT_AVRO, SOURCE_FORMAT_PARQUET:
 	default:
 		return "", "", fmt.Errorf("%w: %q", ErrInvalidSourceFormat, format)
 	}
 
 	mode := req.WriteMode
 	if mode == "" {
-		mode = WriteAppend
+		mode = WRITE_APPEND
 	}
 	switch mode {
-	case WriteAppend, WriteTruncate, WriteEmpty:
+	case WRITE_APPEND, WRITE_TRUNCATE, WRITE_EMPTY:
 	default:
 		return "", "", fmt.Errorf("%w: %q", ErrInvalidWriteMode, mode)
 	}
 
 	if req.Partitioning != nil {
 		switch req.Partitioning.Type {
-		case PartitionHour, PartitionDay, PartitionMonth, PartitionYear:
+		case PARTITION_HOUR, PARTITION_DAY, PARTITION_MONTH, PARTITION_YEAR:
 		default:
 			return "", "", fmt.Errorf("%w: %q", ErrInvalidPartitioning, req.Partitioning.Type)
 		}
 	}
-	if len(req.ClusteringFields) > maxClusteringFields {
+	if len(req.ClusteringFields) > MAX_CLUSTERING_FIELDS {
 		return "", "", ErrTooManyClusteringFields
 	}
 
 	return format, mode, nil
-}
-
-// gcsLoaderConfig arma la configuración del driver para la carga.
-type gcsLoaderConfig struct {
-	source            *bq.GCSReference
-	writeDisposition  bq.TableWriteDisposition
-	timePartitioning  *bq.TimePartitioning
-	clustering        *bq.Clustering
-	createDisposition bq.TableCreateDisposition
 }
 
 func buildGCSLoaderConfig(req LoadRequest, format SourceFormat, mode WriteMode) gcsLoaderConfig {
@@ -189,9 +189,9 @@ func buildGCSLoaderConfig(req LoadRequest, format SourceFormat, mode WriteMode) 
 
 func toDriverSourceFormat(format SourceFormat) bq.DataFormat {
 	switch format {
-	case SourceFormatAvro:
+	case SOURCE_FORMAT_AVRO:
 		return bq.Avro
-	case SourceFormatParquet:
+	case SOURCE_FORMAT_PARQUET:
 		return bq.Parquet
 	default:
 		return bq.JSON
@@ -200,9 +200,9 @@ func toDriverSourceFormat(format SourceFormat) bq.DataFormat {
 
 func toDriverWriteDisposition(mode WriteMode) bq.TableWriteDisposition {
 	switch mode {
-	case WriteTruncate:
+	case WRITE_TRUNCATE:
 		return bq.WriteTruncate
-	case WriteEmpty:
+	case WRITE_EMPTY:
 		return bq.WriteEmpty
 	default:
 		return bq.WriteAppend

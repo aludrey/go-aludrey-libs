@@ -8,8 +8,8 @@ import (
 )
 
 func TestLoadParameters(t *testing.T) {
-	env_test := "dev"
-	app_test := "app_unit_test"
+	envTest := "dev"
+	appTest := "app_unit_test"
 
 	_ = os.Unsetenv("PORT_APP")
 	_ = os.Unsetenv("PORT_APP_1")
@@ -25,7 +25,7 @@ func TestLoadParameters(t *testing.T) {
 	_ = os.Unsetenv("PORT_APP_11")
 	_ = os.Unsetenv("PORT_APP_12")
 
-	err := LoadParameters(env_test, app_test)
+	err := LoadParameters(envTest, appTest)
 	assert.Nil(t, err)
 
 	assert.NotEqual(t, "8081", os.Getenv("PORT_APP"))
@@ -52,7 +52,7 @@ func TestLoadParameters(t *testing.T) {
 	err := CreateParameter("dev", "app_test_load", "port", "8080")
 	assert.Nil(t, err)
 
-	err = CreateParameter("dev", "app_test_load", "aws_region", "us-east-2")
+	err = CreateParameter("dev", "app_test_load", "awsRegion", "us-east-2")
 	assert.Nil(t, err)
 
 	err = LoadParameters("DEV", "APP_TEST_LOAD")
@@ -102,7 +102,7 @@ func TestLoadParametersWithLowerCase(t *testing.T) {
 	err := CreateParameter("dev", "app_test_load", "port", "8080")
 	assert.Nil(t, err)
 
-	err = CreateParameter("dev", "app_test_load", "aws_region", "us-east-2")
+	err = CreateParameter("dev", "app_test_load", "awsRegion", "us-east-2")
 	assert.Nil(t, err)
 
 	err = LoadParameters("dev", "app_test_load")
@@ -113,7 +113,7 @@ func TestLoadParametersWithLowerCase(t *testing.T) {
 	err = DeleteParameter("dev", "app_test_load", "port")
 	assert.Nil(t, err)
 
-	err = DeleteParameter("dev", "app_test_load", "aws_region")
+	err = DeleteParameter("dev", "app_test_load", "awsRegion")
 	assert.Nil(t, err)
 
 	err = os.Unsetenv("PORT")
