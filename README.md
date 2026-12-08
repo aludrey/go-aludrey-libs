@@ -95,6 +95,19 @@ Retorna cantidad de mensajes y un error si la operación de recuperación falla.
 
 
 ----
+#### Funciones con contexto
+
+Respetan la cancelación de `ctx`; las anteriores se mantienen sin cambios.
+
+- `ReceiveMessages(ctx, queueURL, queue.ReceiveOptions{MaxNumberOfMessages, VisibilityTimeout, WaitTimeSeconds}) ([]*sqs.Message, error)`: lectura con long polling (`WaitTimeSeconds` de 0 a 20). Con `VisibilityTimeout` 0 los mensajes se leen sin ocultarlos a otros consumidores.
+- `ApproximateMessageCount(ctx, queueURL) (int64, error)`: cantidad aproximada de mensajes visibles.
+- `ChangeMessageVisibility(ctx, queueURL, receiptHandle, visibilityTimeout) error`: extiende o libera (con 0) la visibilidad de un mensaje leído.
+- `DeleteMessageWithContext(ctx, queueURL, receiptHandle) error`.
+
+```go
+        messages, err := aludrey_queue.ReceiveMessages(ctx, queueURL, aludrey_queue.ReceiveOptions{MaxNumberOfMessages: 10, WaitTimeSeconds: 2})
+```
+
 #### func GetQueueURL(queueName string) (string, error)
 ----
 
@@ -250,6 +263,10 @@ Errores comunes (comparar con `errors.Is`):
 **Paginación**: `ListObjects` y `ListFiles` recorren todas las páginas del listado (S3 devuelve como mucho 1000 objetos por página), así que devuelven todos los objetos bajo el prefijo. Un bucket vacío o un prefijo sin objetos devuelven una lista vacía, no un error.
 
 ----
+#### OpenObject (sólo S3)
+
+`s3.NewS3Provider(region)` devuelve `s3.Provider`, que agrega a `PersistenceProvider` el método `OpenObject(ctx, bucket, key) (*persistencev2.OpenedObject, error)`: abre el objeto como stream (`Body`, a cerrar por quien llama, `ContentType`, `Size`) sin cargarlo en memoria. Un objeto inexistente devuelve `ErrObjectNotFound`. `MoveFile` y `CopyFile` escapan la clave de origen, así que admiten espacios, `+` y caracteres no ASCII.
+
 #### ListObjects(repoName string, prefix string) ([]persistencev2.ObjectInfo, error)
 ----
 
@@ -849,6 +866,7 @@ Lee de AWS Secrets Manager (vía `pkg/secret`) el secreto con payload `{"filenam
 `Loader`:
 - `TableExists(ctx, datasetID, tableID) (bool, error)`.
 - `LoadCSVFromGCS(ctx, LoadCSVRequest) (LoadResult, error)`: lanza el job de carga **sin esperar**. BigQuery lee el objeto directo de `gs://` (el servicio no descarga el archivo). Todas las columnas son `STRING`, nombradas desde el encabezado con `ColumnNames` (caracteres inválidos → `_`, duplicados → `_2`, `_3`, ...). La tabla se crea si no existe y la carga falla si ya tiene datos (`WRITE_EMPTY`): nunca sobreescribe ni agrega. Un CSV sin encabezado falla con `ErrEmptyHeader` y uno con encabezado mal formado (comillas) con `ErrInvalidHeader`, para que el servicio distinga un archivo defectuoso de una falla de red.
+- `LoadFromGCS(ctx, LoadRequest) (JobInfo, error)`: carga archivos de Cloud Storage (NDJSON por defecto, Avro o Parquet) con schema tipado en una tabla que se crea si no existe. `WriteMode` (`WriteAppend` por defecto, `WriteTruncate`, `WriteEmpty`), `Partitioning` por tiempo y hasta 4 `ClusteringFields`. Lanza el job **sin esperar**: esperar con `WaitJob`. Los pedidos inválidos fallan antes de llamar a BigQuery (`ErrEmptySourceURIs`, `ErrEmptySchema`, `ErrInvalidWriteMode`, ...).
 - `JobStatus(ctx, JobRef)` / `WaitJob(ctx, JobRef)`: estado actual o final (un job fallido no es error de `WaitJob`, se informa en `JobInfo.Err`). `JobInfo.ErrorDetails` trae hasta 20 errores puntuales de BigQuery (fila, columna, ubicación): `Err` suele ser un resumen genérico y el detalle para corregir el archivo está ahí.
 
 **Idempotencia**: el ID del job se deriva de bucket + objeto + *generation* del objeto + número de intento. BigQuery rechaza IDs repetidos, así que reintentar la misma versión del archivo devuelve el job existente (`LoadResult.Reused = true`) en lugar de cargar dos veces; si ese job falló, se usa el siguiente intento (hasta 5, luego `ErrLoadAttemptsExhausted`). Re-subir el archivo cambia la generation y habilita una carga nueva.

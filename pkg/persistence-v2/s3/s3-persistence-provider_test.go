@@ -1,8 +1,10 @@
 package s3
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -269,4 +271,82 @@ func TestIsS3NotFound(t *testing.T) {
 	assert.False(t, isS3NotFound(awserr.New("AccessDenied", "denied", nil)))
 	assert.False(t, isS3NotFound(errors.New("plain")))
 	assert.False(t, isS3NotFound(nil))
+}
+
+func TestS3OpenObject(t *testing.T) {
+	provider := newFakeS3Provider(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/bucket/dir/a.bin" {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Content-Length", "5")
+			_, _ = w.Write([]byte("hello"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(noSuchKeyXML))
+	})
+
+	object, err := provider.OpenObject(context.Background(), "bucket", "dir/a.bin")
+
+	require.NoError(t, err)
+	defer object.Body.Close()
+	data, err := io.ReadAll(object.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(data))
+	assert.Equal(t, "text/plain", object.ContentType)
+	assert.Equal(t, int64(5), object.Size)
+}
+
+func TestS3OpenObjectNotFound(t *testing.T) {
+	provider := newFakeS3Provider(t, objectHandler("hello"))
+
+	object, err := provider.OpenObject(context.Background(), "bucket", "dir/missing.bin")
+
+	assert.Nil(t, object)
+	assert.ErrorIs(t, err, persistence.ErrObjectNotFound)
+}
+
+func TestS3OpenObjectServerErrorIsNotNotFound(t *testing.T) {
+	provider := newFakeS3Provider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	_, err := provider.OpenObject(context.Background(), "bucket", "dir/a.bin")
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, persistence.ErrObjectNotFound)
+}
+
+func TestS3OpenObjectInvalidArguments(t *testing.T) {
+	provider := NewS3Provider("us-east-2")
+
+	_, err := provider.OpenObject(context.Background(), "", "a")
+	assert.ErrorIs(t, err, persistence.ErrInvalidArgument)
+	_, err = provider.OpenObject(context.Background(), "bucket", "")
+	assert.ErrorIs(t, err, persistence.ErrInvalidArgument)
+}
+
+func TestS3MoveFileEscapesTheCopySource(t *testing.T) {
+	var copySourceHeader string
+	deleted := false
+	provider := newFakeS3Provider(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			copySourceHeader = r.Header.Get("X-Amz-Copy-Source")
+			_, _ = w.Write([]byte(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`))
+		case http.MethodDelete:
+			deleted = true
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+
+	err := provider.MoveFile("bucket", "dir/año 2026.txt", "dest", "out/file.txt")
+
+	require.NoError(t, err)
+	assert.Equal(t, "bucket/dir%2Fa%C3%B1o%202026.txt", copySourceHeader)
+	assert.True(t, deleted)
+}
+
+func TestCopySource(t *testing.T) {
+	assert.Equal(t, "bucket/LAYOUTS%2FPENDIENTES%2Fa%2Bb%20c.txt", copySource("bucket", "LAYOUTS/PENDIENTES/a+b c.txt"))
 }

@@ -26,6 +26,14 @@ type ObjectInfo struct {
 	ETag         string
 }
 
+// OpenedObject es un objeto abierto para leerlo en streaming. Quien lo abre
+// debe cerrar Body.
+type OpenedObject struct {
+	Body        io.ReadCloser
+	ContentType string
+	Size        int64
+}
+
 type PersistenceProvider interface {
 	DownloadFile(repoName string, filePath string) (*os.File, error)
 	DeleteFile(repoName string, filePath string) error

@@ -31,11 +31,23 @@ type Loader interface {
 	WaitJob(ctx context.Context, ref JobRef) (JobInfo, error)
 }
 
-// Client reúne las queries (Provider) y las cargas (Loader) sobre un único
-// juego de credenciales. Close libera ambos clientes.
+// GCSLoader carga archivos de Cloud Storage en tablas de BigQuery con
+// schema tipado, eligiendo cómo se escribe en una tabla existente y cómo se
+// particiona. Es seguro para uso concurrente.
+type GCSLoader interface {
+	// LoadFromGCS lanza (sin esperar) un job que carga los archivos en la
+	// tabla según req (ver LoadRequest). Para esperarlo, WaitJob con el
+	// JobRef devuelto; un job que terminó con error se informa en JobInfo.Err.
+	LoadFromGCS(ctx context.Context, req LoadRequest) (JobInfo, error)
+}
+
+// Client reúne las queries (Provider), las cargas de CSV (Loader) y las
+// cargas tipadas (GCSLoader) sobre un único juego de credenciales. Close
+// libera todos los clientes.
 type Client interface {
 	Provider
 	Loader
+	GCSLoader
 }
 
 type client struct {
@@ -124,6 +136,29 @@ func (c *client) LoadCSVFromGCS(ctx context.Context, req LoadCSVRequest) (LoadRe
 	}
 
 	return LoadResult{}, ErrLoadAttemptsExhausted
+}
+
+func (c *client) LoadFromGCS(ctx context.Context, req LoadRequest) (JobInfo, error) {
+	format, mode, err := validateLoadFromGCS(req)
+	if err != nil {
+		return JobInfo{}, err
+	}
+
+	config := buildGCSLoaderConfig(req, format, mode)
+	loader := c.client.Dataset(req.DatasetID).Table(req.TableID).LoaderFrom(config.source)
+	loader.JobID = req.JobID
+	loader.Location = req.Location
+	loader.Labels = req.Labels
+	loader.CreateDisposition = config.createDisposition
+	loader.WriteDisposition = config.writeDisposition
+	loader.TimePartitioning = config.timePartitioning
+	loader.Clustering = config.clustering
+
+	job, err := loader.Run(ctx)
+	if err != nil {
+		return JobInfo{}, fmt.Errorf("bigquery: starting load job into %s.%s: %w", req.DatasetID, req.TableID, err)
+	}
+	return jobInfoFromJob(JobRef{ID: job.ID(), Location: req.Location}, job), nil
 }
 
 func (c *client) JobStatus(ctx context.Context, ref JobRef) (JobInfo, error) {

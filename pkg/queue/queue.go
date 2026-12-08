@@ -1,6 +1,8 @@
 package queue
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"strconv"
 
@@ -144,4 +146,102 @@ func GetQueueURL(queueName string) (string, error) {
 	}
 
 	return aws.StringValue(result.QueueUrl), nil
+}
+
+// ReceiveOptions configura una lectura de la cola.
+type ReceiveOptions struct {
+	// MaxNumberOfMessages a devolver, de 1 a 10.
+	MaxNumberOfMessages int64
+	// VisibilityTimeout en segundos durante los que los mensajes leídos
+	// quedan ocultos para otros consumidores. Cero los deja visibles: sirve
+	// para leer la cola sin tomar los mensajes.
+	VisibilityTimeout int64
+	// WaitTimeSeconds de long polling, de 0 a 20. Con cero la lectura consulta
+	// sólo algunos servidores de SQS y puede volver vacía o incompleta aunque
+	// la cola tenga mensajes.
+	WaitTimeSeconds int64
+}
+
+// ReceiveMessages lee mensajes de la cola según opts. A diferencia de
+// GetMessages, admite long polling y respeta la cancelación de ctx.
+func ReceiveMessages(ctx context.Context, queueURL string, opts ReceiveOptions) ([]*sqs.Message, error) {
+	err := validateInit()
+	if err != nil {
+		return nil, err
+	}
+
+	result, err := sqsClient.ReceiveMessageWithContext(ctx, &sqs.ReceiveMessageInput{
+		QueueUrl:            aws.String(queueURL),
+		MaxNumberOfMessages: aws.Int64(opts.MaxNumberOfMessages),
+		VisibilityTimeout:   aws.Int64(opts.VisibilityTimeout),
+		WaitTimeSeconds:     aws.Int64(opts.WaitTimeSeconds),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("receiving messages from %s: %w", queueURL, err)
+	}
+
+	return result.Messages, nil
+}
+
+// ApproximateMessageCount devuelve la cantidad aproximada de mensajes
+// visibles de la cola, como GetMessagesAvailable pero respetando ctx.
+func ApproximateMessageCount(ctx context.Context, queueURL string) (int64, error) {
+	err := validateInit()
+	if err != nil {
+		return 0, err
+	}
+
+	result, err := sqsClient.GetQueueAttributesWithContext(ctx, &sqs.GetQueueAttributesInput{
+		QueueUrl:       aws.String(queueURL),
+		AttributeNames: aws.StringSlice([]string{sqs.QueueAttributeNameApproximateNumberOfMessages}),
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reading the attributes of %s: %w", queueURL, err)
+	}
+
+	value := aws.StringValue(result.Attributes[sqs.QueueAttributeNameApproximateNumberOfMessages])
+	count, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid approximate message count %q: %w", value, err)
+	}
+
+	return count, nil
+}
+
+// ChangeMessageVisibility cambia los segundos que un mensaje ya leído queda
+// oculto: más tiempo para terminar de procesarlo, o cero para liberarlo.
+func ChangeMessageVisibility(ctx context.Context, queueURL string, receiptHandle string, visibilityTimeout int64) error {
+	err := validateInit()
+	if err != nil {
+		return err
+	}
+
+	_, err = sqsClient.ChangeMessageVisibilityWithContext(ctx, &sqs.ChangeMessageVisibilityInput{
+		QueueUrl:          aws.String(queueURL),
+		ReceiptHandle:     aws.String(receiptHandle),
+		VisibilityTimeout: aws.Int64(visibilityTimeout),
+	})
+	if err != nil {
+		return fmt.Errorf("changing the visibility of a message of %s: %w", queueURL, err)
+	}
+
+	return nil
+}
+
+// DeleteMessageWithContext es DeleteMessage respetando la cancelación de ctx.
+func DeleteMessageWithContext(ctx context.Context, queueURL string, receiptHandle string) error {
+	err := validateInit()
+	if err != nil {
+		return err
+	}
+
+	_, err = sqsClient.DeleteMessageWithContext(ctx, &sqs.DeleteMessageInput{
+		QueueUrl:      aws.String(queueURL),
+		ReceiptHandle: aws.String(receiptHandle),
+	})
+	if err != nil {
+		return fmt.Errorf("deleting a message of %s: %w", queueURL, err)
+	}
+
+	return nil
 }

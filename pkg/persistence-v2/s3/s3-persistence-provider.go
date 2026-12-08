@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,10 +25,57 @@ type s3PersistenceProvider struct {
 	region       string
 }
 
+// Provider es el PersistenceProvider de S3 más las operaciones que sólo
+// ofrece esta implementación.
+type Provider interface {
+	persistence.PersistenceProvider
+	// OpenObject abre el objeto para leerlo en streaming, sin escribirlo en
+	// disco (DownloadFile lo escribe en el directorio de trabajo, lo que no
+	// sirve para lecturas concurrentes ni para responder un request). Quien
+	// llama debe cerrar Body. Si el objeto no existe devuelve un error que
+	// envuelve persistence.ErrObjectNotFound.
+	OpenObject(ctx context.Context, bucketName string, fileKey string) (*persistence.OpenedObject, error)
+}
+
 func NewS3PersistenceProvider(region string) persistence.PersistenceProvider {
+	return NewS3Provider(region)
+}
+
+// NewS3Provider es NewS3PersistenceProvider con el tipo Provider, para usar
+// además OpenObject.
+func NewS3Provider(region string) Provider {
 	return &s3PersistenceProvider{
 		region: region,
 	}
+}
+
+func (p *s3PersistenceProvider) OpenObject(ctx context.Context, bucketName string, fileKey string) (*persistence.OpenedObject, error) {
+	if err := persistence.ValidateObjectRef(bucketName, fileKey); err != nil {
+		return nil, err
+	}
+
+	err := p.validateInit()
+	if err != nil {
+		return nil, err
+	}
+
+	location := "s3://" + bucketName + "/" + fileKey
+	output, err := p.s3Client.GetObjectWithContext(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(bucketName),
+		Key:    aws.String(fileKey),
+	})
+	if isS3NotFound(err) {
+		return nil, fmt.Errorf("%w: %s: %w", persistence.ErrObjectNotFound, location, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting %s: %w", location, err)
+	}
+
+	return &persistence.OpenedObject{
+		Body:        output.Body,
+		ContentType: aws.StringValue(output.ContentType),
+		Size:        aws.Int64Value(output.ContentLength),
+	}, nil
 }
 
 func (p *s3PersistenceProvider) createS3Client() error {
@@ -264,7 +312,7 @@ func (p *s3PersistenceProvider) CopyFile(souceBucketName string, sourceFileKe st
 
 	_, err = p.s3Client.CopyObject(&s3.CopyObjectInput{
 		Bucket:     aws.String(destBucketName),
-		CopySource: aws.String(souceBucketName + "/" + sourceFileKe),
+		CopySource: aws.String(copySource(souceBucketName, sourceFileKe)),
 		Key:        aws.String(destFileKey),
 	})
 
@@ -273,4 +321,12 @@ func (p *s3PersistenceProvider) CopyFile(souceBucketName string, sourceFileKe st
 	}
 
 	return nil
+}
+
+// copySource arma el CopySource de CopyObject, que S3 espera URL-encodeado:
+// sin esto una key con espacios, acentos u otros caracteres reservados falla
+// con NoSuchKey. Se codifica todo lo reservado, también "+", que S3 leería
+// como un espacio.
+func copySource(bucketName string, fileKey string) string {
+	return bucketName + "/" + strings.ReplaceAll(url.QueryEscape(fileKey), "+", "%20")
 }
