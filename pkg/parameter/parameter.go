@@ -20,104 +20,14 @@ var (
 	client *ssm.SSM
 )
 
-func getSSMClient() (*ssm.SSM, error) {
-	if sess == nil {
-		paramSess, err := session.NewSession(&aws.Config{
-			Region: aws.String(config.AwsRegion),
-		})
-		if err != nil {
-			log.Printf("Error creating session: %v", err)
-			return nil, err
-		}
-		sess = paramSess
-	}
-	if client == nil {
-		client = ssm.New(sess)
-	}
-	return client, nil
-}
-
-/*
-func UpdateParameter(evironment string, appName string, name string, value string) error {
+func LoadParameters(environment string, appName string) error {
 	client, err := getSSMClient()
 	if err != nil {
 		log.Printf("Error getting ssm client: %v", err)
 		return err
 	}
 
-	paramsPath := strings.ToLower(fmt.Sprintf("/%s/%s/%s", evironment, appName, name))
-
-	params := &ssm.PutParameterInput{
-		Name:      aws.String(paramsPath),
-		Value:     aws.String(value),
-		Type:      aws.String("SecureString"),
-		Overwrite: aws.Bool(true),
-	}
-
-	_, err = client.PutParameter(params)
-	if err != nil {
-		fmt.Println("Error updating parameter:", err)
-		return err
-	}
-
-	return nil
-}
-
-func DeleteParameter(evironment string, appName string, name string) error {
-	client, err := getSSMClient()
-	if err != nil {
-		log.Printf("Error getting ssm client: %v", err)
-		return err
-	}
-
-	paramsPath := strings.ToLower(fmt.Sprintf("/%s/%s/%s", evironment, appName, name))
-
-	params := &ssm.DeleteParameterInput{
-		Name: aws.String(paramsPath),
-	}
-
-	_, err = client.DeleteParameter(params)
-	if err != nil {
-		fmt.Println("Error deleting parameter:", err)
-		return err
-	}
-
-	return nil
-}
-func CreateParameter(evironment string, appName string, name string, value string) error {
-	client, err := getSSMClient()
-	if err != nil {
-		log.Printf("Error getting ssm client: %v", err)
-		return err
-	}
-
-	paramsPath := strings.ToLower(fmt.Sprintf("/%s/%s/%s", evironment, appName, name))
-
-	params := &ssm.PutParameterInput{
-		Name:      aws.String(paramsPath),
-		Value:     aws.String(value),
-		Type:      aws.String("SecureString"),
-		Overwrite: aws.Bool(true),
-	}
-
-	_, err = client.PutParameter(params)
-	if err != nil {
-		fmt.Println("Error creating parameter:", err)
-		return err
-	}
-
-	return nil
-}
-*/
-
-func LoadParameters(evironment string, appName string) error {
-	client, err := getSSMClient()
-	if err != nil {
-		log.Printf("Error getting ssm client: %v", err)
-		return err
-	}
-
-	paramsPath := strings.ToLower("/" + evironment + "/" + appName)
+	paramsPath := strings.ToLower("/" + environment + "/" + appName)
 
 	params := &ssm.GetParametersByPathInput{
 		Path:           aws.String(paramsPath),
@@ -133,7 +43,10 @@ func LoadParameters(evironment string, appName string) error {
 	}
 	for result.Parameters != nil && len(result.Parameters) > 0 {
 		for _, param := range result.Parameters {
-			os.Setenv(strings.ToUpper(filepath.Base(*param.Name)), *param.Value)
+			name := strings.ToUpper(filepath.Base(*param.Name))
+			if err := os.Setenv(name, *param.Value); err != nil {
+				return fmt.Errorf("setting the environment variable %s: %w", name, err)
+			}
 		}
 		if result.NextToken == nil {
 			break
@@ -147,4 +60,21 @@ func LoadParameters(evironment string, appName string) error {
 	}
 
 	return nil
+}
+
+func getSSMClient() (*ssm.SSM, error) {
+	if sess == nil {
+		paramSess, err := session.NewSession(&aws.Config{
+			Region: aws.String(config.AwsRegion),
+		})
+		if err != nil {
+			log.Printf("Error creating session: %v", err)
+			return nil, err
+		}
+		sess = paramSess
+	}
+	if client == nil {
+		client = ssm.New(sess)
+	}
+	return client, nil
 }

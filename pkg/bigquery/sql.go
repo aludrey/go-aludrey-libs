@@ -21,6 +21,13 @@ var (
 	ErrInvalidPageSize = errors.New("bigquery: pageSize must be >= 1")
 )
 
+// tableSuffixLayout es el formato del sufijo de una tabla diaria (YYYYMMDD).
+const tableSuffixLayout = "20060102"
+
+// tableSuffixDigits es el ancho exacto del sufijo. Es el guard del único
+// valor que se interpola en el texto SQL.
+const tableSuffixDigits = 8
+
 // WhereClause une las condiciones con AND y antepone "WHERE ". Las
 // condiciones vacías se ignoran; sin condiciones devuelve "" para que el
 // SQL no quede con un WHERE colgante.
@@ -62,21 +69,6 @@ func Paginate(sql string, page int, pageSize int) (string, []Param, error) {
 	return paged, params, nil
 }
 
-// spaced antepone el espacio separador a una cláusula no vacía.
-func spaced(clause string) string {
-	if clause == "" {
-		return ""
-	}
-	return " " + clause
-}
-
-// tableSuffixLayout es el formato del sufijo de una tabla diaria (YYYYMMDD).
-const tableSuffixLayout = "20060102"
-
-// tableSuffixDigits es el ancho exacto del sufijo. Es el guard del único
-// valor que se interpola en el texto SQL.
-const tableSuffixDigits = 8
-
 // TableSuffixCondition arma el predicado de poda de una tabla wildcard a
 // partir de bounds de fecha. Un time.Time zero significa "sin bound".
 // Devuelve pruned=false cuando no hay ningún bound válido.
@@ -114,6 +106,14 @@ func TableSuffix(date time.Time) (suffix string, ok bool) {
 		return "", false
 	}
 	return suffix, true
+}
+
+// spaced antepone el espacio separador a una cláusula no vacía.
+func spaced(clause string) string {
+	if clause == "" {
+		return ""
+	}
+	return " " + clause
 }
 
 // isTableSuffix reporta si value son exactamente 8 dígitos ASCII.

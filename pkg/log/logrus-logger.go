@@ -11,11 +11,6 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const (
-	requestIdKey       = "request_id"
-	streamNameFieldKey = "stream_name"
-)
-
 type LogrusLoggerConfig struct {
 	Level        Level
 	LogFile      string
@@ -30,14 +25,10 @@ type LogrusLogger struct {
 	streamName     string
 }
 
-func setFileOutput(logger *logrus.Logger, logFile string) {
-	file, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-	if err == nil {
-		logger.SetOutput(file)
-	} else {
-		logger.Info("Failed to log to file, using default stderr")
-	}
-}
+const (
+	requestIdKey       = "request_id"
+	streamNameFieldKey = "stream_name"
+)
 
 func NewLogger(config LogrusLoggerConfig) Logger {
 	logger := logrus.New()
@@ -73,9 +64,92 @@ func NewLogger(config LogrusLoggerConfig) Logger {
 		logrusInstance: logger,
 	}
 }
+
 func (p *LogrusLogger) AddHook(hook logrus.Hook) {
 	p.logrusInstance.AddHook(hook)
 }
+
+func (p *LogrusLogger) Panic(args ...interface{}) {
+	p.getEntry().Panic(args...)
+}
+
+func (p *LogrusLogger) Fatal(args ...interface{}) {
+	p.getEntry().Fatal(args...)
+}
+
+func (p *LogrusLogger) Error(args ...interface{}) {
+	p.getEntry().Error(args...)
+}
+
+func (p *LogrusLogger) Warn(args ...interface{}) {
+	p.getEntry().Warn(args...)
+}
+
+func (p *LogrusLogger) Info(args ...interface{}) {
+	p.getEntry().Info(args...)
+}
+
+func (p *LogrusLogger) Debug(args ...interface{}) {
+	p.getEntry().Debug(args...)
+}
+
+func (p *LogrusLogger) Trace(args ...interface{}) {
+	p.getEntry().Trace(args...)
+}
+
+func (p *LogrusLogger) Print(args ...interface{}) {
+	p.getEntry().Print(args...)
+}
+
+func (p *LogrusLogger) SetLevel(level Level) {
+	logrus.SetLevel(logrus.Level(level))
+}
+
+func (p *LogrusLogger) WithFields(fields Fields) Logger {
+	return &LogrusLogger{
+		fields:         fields,
+		logrusInstance: p.logrusInstance,
+		requestId:      p.requestId,
+		streamName:     p.streamName,
+	}
+}
+
+func (p *LogrusLogger) AddField(key string, value interface{}) Logger {
+	fields := p.fields
+	if fields == nil {
+		fields = Fields{}
+	}
+	fields[key] = value
+	return p.WithFields(fields)
+}
+
+func (p *LogrusLogger) WithRequestId(requestId string) Logger {
+	return &LogrusLogger{
+		logrusInstance: p.logrusInstance,
+		fields:         p.fields,
+		requestId:      requestId,
+		streamName:     p.streamName,
+	}
+}
+
+func (p *LogrusLogger) WithStreamName(streamName string) Logger {
+	return &LogrusLogger{
+		logrusInstance: p.logrusInstance,
+		fields:         p.fields,
+		requestId:      p.requestId,
+		streamName:     streamName,
+	}
+}
+
+func setFileOutput(logger *logrus.Logger, logFile string) {
+	file, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err == nil {
+		logger.SetOutput(file)
+	} else {
+		logger.Info("Failed to log to file, using default stderr")
+	}
+}
+
 func (p *LogrusLogger) getEntry() *logrus.Entry {
 	entry := p.logrusInstance.WithContext(context.Background())
 	if p.fields != nil {
@@ -88,65 +162,7 @@ func (p *LogrusLogger) getEntry() *logrus.Entry {
 	}
 	return entry
 }
-func (p *LogrusLogger) Panic(args ...interface{}) {
-	p.getEntry().Panic(args...)
-}
-func (p *LogrusLogger) Fatal(args ...interface{}) {
-	p.getEntry().Fatal(args...)
-}
-func (p *LogrusLogger) Error(args ...interface{}) {
-	p.getEntry().Error(args...)
-}
-func (p *LogrusLogger) Warn(args ...interface{}) {
-	p.getEntry().Warn(args...)
-}
-func (p *LogrusLogger) Info(args ...interface{}) {
-	p.getEntry().Info(args...)
-}
-func (p *LogrusLogger) Debug(args ...interface{}) {
-	p.getEntry().Debug(args...)
-}
-func (p *LogrusLogger) Trace(args ...interface{}) {
-	p.getEntry().Trace(args...)
-}
-func (p *LogrusLogger) Print(args ...interface{}) {
-	p.getEntry().Print(args...)
-}
-func (p *LogrusLogger) SetLevel(level Level) {
-	logrus.SetLevel(logrus.Level(level))
-}
-func (p *LogrusLogger) WithFields(fields Fields) Logger {
-	return &LogrusLogger{
-		fields:         fields,
-		logrusInstance: p.logrusInstance,
-		requestId:      p.requestId,
-		streamName:     p.streamName,
-	}
-}
-func (p *LogrusLogger) AddField(key string, value interface{}) Logger {
-	fields := p.fields
-	if fields == nil {
-		fields = Fields{}
-	}
-	fields[key] = value
-	return p.WithFields(fields)
-}
-func (p *LogrusLogger) WithRequestId(requestId string) Logger {
-	return &LogrusLogger{
-		logrusInstance: p.logrusInstance,
-		fields:         p.fields,
-		requestId:      requestId,
-		streamName:     p.streamName,
-	}
-}
-func (p *LogrusLogger) WithStreamName(streamName string) Logger {
-	return &LogrusLogger{
-		logrusInstance: p.logrusInstance,
-		fields:         p.fields,
-		requestId:      p.requestId,
-		streamName:     streamName,
-	}
-}
+
 func formatFilePath(path string) string {
 	arr := strings.Split(path, "/")
 	return arr[len(arr)-1]

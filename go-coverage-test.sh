@@ -77,8 +77,9 @@ fi
 COVERAGE_FILE="${BUILD_DIR}/coverage.out"
 # Create build dir
 mkdir -p "${BUILD_DIR}"
-# Step 1: Run tests with coverage
-go test $PKGS -coverprofile="${COVERAGE_FILE}"
+# Step 1: Run tests with coverage. The E2E tests need real cloud resources and
+# credentials, so they run apart: go test ./... -run E2E
+go test $PKGS -skip E2E -coverprofile="${COVERAGE_FILE}"
 # Step 2: Exclude certain files from coverage
 for p in "${EXCLUDE_FILES[@]}"; do
     sed -i.bak "/${p//\//\\/}/d" "${COVERAGE_FILE}"

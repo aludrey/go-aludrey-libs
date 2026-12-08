@@ -12,11 +12,16 @@ import (
 	"google.golang.org/api/option"
 )
 
+type client struct {
+	*provider
+	gcs *storage.Client
+}
+
 // Loader carga archivos CSV de Cloud Storage en tablas de BigQuery y consulta
 // el estado de esos jobs. Es seguro para uso concurrente.
 type Loader interface {
 	// TableExists indica si la tabla existe.
-	TableExists(ctx context.Context, datasetID string, tableID string) (bool, error)
+	TableExists(ctx context.Context, datasetId string, tableId string) (bool, error)
 	// LoadCSVFromGCS lanza (sin esperar) un job que carga el CSV en una
 	// tabla con todas las columnas STRING, nombradas a partir del encabezado
 	// (ver ColumnNames). La tabla se crea si no existe y la carga falla si
@@ -31,24 +36,31 @@ type Loader interface {
 	WaitJob(ctx context.Context, ref JobRef) (JobInfo, error)
 }
 
-// Client reúne las queries (Provider) y las cargas (Loader) sobre un único
-// juego de credenciales. Close libera ambos clientes.
+// GCSLoader carga archivos de Cloud Storage en tablas de BigQuery con
+// schema tipado, eligiendo cómo se escribe en una tabla existente y cómo se
+// particiona. Es seguro para uso concurrente.
+type GCSLoader interface {
+	// LoadFromGCS lanza (sin esperar) un job que carga los archivos en la
+	// tabla según req (ver LoadRequest). Para esperarlo, WaitJob con el
+	// JobRef devuelto; un job que terminó con error se informa en JobInfo.Err.
+	LoadFromGCS(ctx context.Context, req LoadRequest) (JobInfo, error)
+}
+
+// Client reúne las queries (Provider), las cargas de CSV (Loader) y las
+// cargas tipadas (GCSLoader) sobre un único juego de credenciales. Close
+// libera todos los clientes.
 type Client interface {
 	Provider
 	Loader
-}
-
-type client struct {
-	*provider
-	gcs *storage.Client
+	GCSLoader
 }
 
 // NewClient construye, una única vez y con context.Background(), los
 // clientes de BigQuery y de Cloud Storage con las credenciales del service
 // account en memoria. Usar en lugar de NewProvider cuando además de leer se
 // necesita cargar archivos.
-func NewClient(projectID string, credentialsJSON string) (Client, error) {
-	p, err := newProvider(projectID, credentialsJSON)
+func NewClient(projectId string, credentialsJSON string) (Client, error) {
+	p, err := newProvider(projectId, credentialsJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -66,15 +78,15 @@ func (c *client) Close() error {
 	return errors.Join(c.provider.Close(), c.gcs.Close())
 }
 
-func (c *client) TableExists(ctx context.Context, datasetID string, tableID string) (bool, error) {
-	if datasetID == "" {
+func (c *client) TableExists(ctx context.Context, datasetId string, tableId string) (bool, error) {
+	if datasetId == "" {
 		return false, ErrEmptyDatasetID
 	}
-	if tableID == "" {
+	if tableId == "" {
 		return false, ErrEmptyTableID
 	}
 
-	_, err := c.client.Dataset(datasetID).Table(tableID).Metadata(ctx)
+	_, err := c.client.Dataset(datasetId).Table(tableId).Metadata(ctx)
 	if isHTTPStatus(err, http.StatusNotFound) {
 		return false, nil
 	}
@@ -102,7 +114,7 @@ func (c *client) LoadCSVFromGCS(ctx context.Context, req LoadCSVRequest) (LoadRe
 	}
 
 	for attempt := 1; attempt <= maxLoadAttempts; attempt++ {
-		ref := JobRef{ID: loadJobID(bucket, object, attrs.Generation, attempt), Location: req.Location}
+		ref := JobRef{ID: loadJobId(bucket, object, attrs.Generation, attempt), Location: req.Location}
 
 		job, err := c.startLoad(ctx, req, ref, columns, delimiter, encoding)
 		if err == nil {
@@ -124,6 +136,29 @@ func (c *client) LoadCSVFromGCS(ctx context.Context, req LoadCSVRequest) (LoadRe
 	}
 
 	return LoadResult{}, ErrLoadAttemptsExhausted
+}
+
+func (c *client) LoadFromGCS(ctx context.Context, req LoadRequest) (JobInfo, error) {
+	format, mode, err := validateLoadFromGCS(req)
+	if err != nil {
+		return JobInfo{}, err
+	}
+
+	config := buildGCSLoaderConfig(req, format, mode)
+	loader := c.client.Dataset(req.DatasetId).Table(req.TableId).LoaderFrom(config.source)
+	loader.JobID = req.JobId
+	loader.Location = req.Location
+	loader.Labels = req.Labels
+	loader.CreateDisposition = config.createDisposition
+	loader.WriteDisposition = config.writeDisposition
+	loader.TimePartitioning = config.timePartitioning
+	loader.Clustering = config.clustering
+
+	job, err := loader.Run(ctx)
+	if err != nil {
+		return JobInfo{}, fmt.Errorf("bigquery: starting load job into %s.%s: %w", req.DatasetId, req.TableId, err)
+	}
+	return jobInfoFromJob(JobRef{ID: job.ID(), Location: req.Location}, job), nil
 }
 
 func (c *client) JobStatus(ctx context.Context, ref JobRef) (JobInfo, error) {

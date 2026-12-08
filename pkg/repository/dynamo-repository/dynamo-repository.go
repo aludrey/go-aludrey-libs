@@ -14,22 +14,12 @@ import (
 	"github.com/aludrey/go-aludrey-libs/pkg/repository"
 )
 
-var clients = make(map[string]*dynamodb.DynamoDB)
-
-func getClient(region string) *dynamodb.DynamoDB {
-	if client, ok := clients[region]; ok {
-		return client
-	}
-	sess := session.Must(session.NewSession())
-	db := dynamodb.New(sess, aws.NewConfig().WithRegion(region))
-	clients[region] = db
-	return db
-}
-
 type DynamoRepository[T interface{}] struct {
 	db        *dynamodb.DynamoDB
 	tableName *string
 }
+
+var clients = make(map[string]*dynamodb.DynamoDB)
 
 func NewDynamoRepository[T interface{}](region string, tableName string) repository.Repository[T] {
 	client := getClient(region)
@@ -80,14 +70,6 @@ func (r *DynamoRepository[T]) FindAll(filters map[string]([]string)) ([]T, error
 	return result, nil
 }
 
-func buildKeyAttributes[K map[string]string](id K) map[string]*dynamodb.AttributeValue {
-	keyAttributes := make(map[string]*dynamodb.AttributeValue)
-	for k, v := range id {
-		keyAttributes[k] = &dynamodb.AttributeValue{S: aws.String(v)}
-	}
-	return keyAttributes
-}
-
 func (r *DynamoRepository[T]) FindById(id map[string]string) (*T, error) {
 	var result T
 	output, err := r.db.GetItem(&dynamodb.GetItemInput{
@@ -130,11 +112,10 @@ func (r *DynamoRepository[T]) Create(entity T) (*T, error) {
 
 func (r *DynamoRepository[T]) Update(entity T) (*T, error) {
 	item, err := dynamodbattribute.MarshalMap(entity)
-	item["UpdatedAt"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
-
 	if err != nil {
 		return nil, err
 	}
+	item["UpdatedAt"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
 
 	input := &dynamodb.PutItemInput{
 		Item:      item,
@@ -163,10 +144,10 @@ func (r *DynamoRepository[T]) SoftDelete(id map[string]string) error {
 		return err
 	}
 	item, err := dynamodbattribute.MarshalMap(*t)
-	item["DeletedAt"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
 	if err != nil {
 		return err
 	}
+	item["DeletedAt"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
 	input := &dynamodb.PutItemInput{
 		Item:      item,
 		TableName: r.tableName,
@@ -176,4 +157,22 @@ func (r *DynamoRepository[T]) SoftDelete(id map[string]string) error {
 		return err
 	}
 	return nil
+}
+
+func getClient(region string) *dynamodb.DynamoDB {
+	if client, ok := clients[region]; ok {
+		return client
+	}
+	sess := session.Must(session.NewSession())
+	db := dynamodb.New(sess, aws.NewConfig().WithRegion(region))
+	clients[region] = db
+	return db
+}
+
+func buildKeyAttributes[K map[string]string](id K) map[string]*dynamodb.AttributeValue {
+	keyAttributes := make(map[string]*dynamodb.AttributeValue)
+	for k, v := range id {
+		keyAttributes[k] = &dynamodb.AttributeValue{S: aws.String(v)}
+	}
+	return keyAttributes
 }

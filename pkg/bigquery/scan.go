@@ -10,6 +10,13 @@ import (
 	"google.golang.org/api/iterator"
 )
 
+// fieldNames es el conjunto de nombres de columna que una struct puede
+// recibir, con los dos niveles de match del driver: exacto y case-fold.
+type fieldNames struct {
+	exact  map[string]struct{}
+	folded map[string]struct{}
+}
+
 // ErrUnmappedColumn se devuelve cuando el SELECT trae una columna que no
 // tiene campo destino en la struct. Usar errors.Is; el mensaje lista las
 // columnas huérfanas.
@@ -89,13 +96,6 @@ func checkSchema(schema Schema, t reflect.Type) error {
 	sort.Strings(missing)
 	return fmt.Errorf("%w: struct %s has no field for column(s) %s",
 		ErrUnmappedColumn, t.String(), strings.Join(missing, ", "))
-}
-
-// fieldNames es el conjunto de nombres de columna que una struct puede
-// recibir, con los dos niveles de match del driver: exacto y case-fold.
-type fieldNames struct {
-	exact  map[string]struct{}
-	folded map[string]struct{}
 }
 
 func (f fieldNames) has(column string) bool {

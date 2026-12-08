@@ -193,10 +193,10 @@ func (r *DynamoRepository[T]) SoftDelete(id map[string]string) error {
 		return err
 	}
 	item, err := dynamodbattribute.MarshalMap(*t)
-	item["deleted_at"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
 	if err != nil {
 		return err
 	}
+	item["deleted_at"] = &dynamodb.AttributeValue{S: aws.String(time.Now().Format(time.RFC3339))}
 	input := &dynamodb.PutItemInput{
 		Item:      item,
 		TableName: r.tableName,

@@ -32,30 +32,24 @@ type GCPConfig struct {
 	UniverseDomain string `json:"universe_domain"`
 }
 
-// ErrFileNotFound indica que el objeto pedido no existe en el bucket.
-var ErrFileNotFound = errors.New("cloudstorage: file not found")
-
-// Provider es el PersistenceProvider de Cloud Storage más las operaciones
-// que sólo ofrece esta implementación.
-type Provider interface {
-	persistence.PersistenceProvider
-	// OpenFile abre el objeto para leerlo en streaming, sin escribirlo en
-	// disco (DownloadFile lo escribe en el directorio de trabajo, lo que no
-	// sirve para lecturas concurrentes del mismo objeto). Quien llama debe
-	// cerrar el reader. Si el objeto no existe devuelve ErrFileNotFound.
-	OpenFile(ctx context.Context, bucketName string, fileKey string) (io.ReadCloser, error)
-}
-
 type gcpPersistenceProvider struct {
 	client *storage.Client
+}
+
+// ErrFileNotFound indica que el objeto pedido no existe en el bucket. Los
+// errores que lo envuelven envuelven también persistence.ErrObjectNotFound,
+// el error común a todas las nubes.
+var ErrFileNotFound = errors.New("cloudstorage: file not found")
+
+// Provider es el PersistenceProvider de Cloud Storage.
+type Provider interface {
+	persistence.PersistenceProvider
 }
 
 func NewGCPPersistenceProvider(config GCPConfig) (persistence.PersistenceProvider, error) {
 	return NewGCPProvider(config)
 }
 
-// NewGCPProvider es NewGCPPersistenceProvider con el tipo Provider, para
-// usar además OpenFile.
 func NewGCPProvider(config GCPConfig) (Provider, error) {
 	jsonConfig, err := json.Marshal(config)
 	if err != nil {
@@ -76,7 +70,7 @@ func NewGCPProvider(config GCPConfig) (Provider, error) {
 func (p *gcpPersistenceProvider) OpenFile(ctx context.Context, bucketName string, fileKey string) (io.ReadCloser, error) {
 	reader, err := p.client.Bucket(bucketName).Object(fileKey).NewReader(ctx)
 	if errors.Is(err, storage.ErrObjectNotExist) {
-		return nil, fmt.Errorf("%w: gs://%s/%s", ErrFileNotFound, bucketName, fileKey)
+		return nil, fmt.Errorf("%w: %w: gs://%s/%s", persistence.ErrObjectNotFound, ErrFileNotFound, bucketName, fileKey)
 	}
 	if err != nil {
 		return nil, err
@@ -94,13 +88,16 @@ func (p *gcpPersistenceProvider) DownloadFile(bucketName string, itemFile string
 
 	file, err := os.Create(filename)
 	if err != nil {
-		return file, err
+		return nil, errors.Join(err, reader.Close())
 	}
 
-	defer file.Close()
 	_, err = io.Copy(file, reader)
+	err = errors.Join(err, reader.Close(), file.Close())
+	if err != nil {
+		return nil, errors.Join(err, os.Remove(file.Name()))
+	}
 
-	return file, err
+	return file, nil
 }
 
 func (p *gcpPersistenceProvider) DeleteFile(bucketName string, itemFile string) error {
@@ -236,6 +233,11 @@ func (p *gcpPersistenceProvider) MoveFile(bucketName string, itemFile string, de
 	return nil
 }
 
+func (p *gcpPersistenceProvider) CopyFile(sourceBucketName string, sourceFileKey string, destBucketName string, destFileKey string) error {
+	_, err := p.client.Bucket(destBucketName).Object(destFileKey).CopierFrom(p.client.Bucket(sourceBucketName).Object(sourceFileKey)).Run(context.Background())
+	return err
+}
+
 // isObjectNotFound reconoce un objeto inexistente tanto en el error tipado
 // del cliente (lecturas, borrados) como en el 404 crudo de la API (copias).
 func isObjectNotFound(err error) bool {
@@ -244,9 +246,4 @@ func isObjectNotFound(err error) bool {
 	}
 	var apiErr *googleapi.Error
 	return errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound
-}
-
-func (p *gcpPersistenceProvider) CopyFile(souceBucketName string, sourceFileKe string, destBucketName string, destFileKey string) error {
-	_, err := p.client.Bucket(destBucketName).Object(destFileKey).CopierFrom(p.client.Bucket(souceBucketName).Object(sourceFileKe)).Run(context.Background())
-	return err
 }

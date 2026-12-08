@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,26 +31,29 @@ func NewS3PersistenceProvider(region string) persistence.PersistenceProvider {
 	}
 }
 
-func (p *s3PersistenceProvider) createS3Client() error {
-	s3Session, err := session.NewSession(&aws.Config{
-		Region: aws.String(p.region),
-	})
+func (p *s3PersistenceProvider) OpenFile(ctx context.Context, bucketName string, fileKey string) (io.ReadCloser, error) {
+	if err := persistence.ValidateObjectRef(bucketName, fileKey); err != nil {
+		return nil, err
+	}
+
+	err := p.validateInit()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	p.s3Downloader = s3manager.NewDownloader(s3Session)
-	p.s3Client = s3.New(s3Session)
-
-	return nil
-}
-
-func (p *s3PersistenceProvider) validateInit() error {
-	if p.s3Downloader == nil || p.s3Client == nil {
-		return p.createS3Client()
+	location := "s3://" + bucketName + "/" + fileKey
+	output, err := p.s3Client.GetObjectWithContext(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(bucketName),
+		Key:    aws.String(fileKey),
+	})
+	if isS3NotFound(err) {
+		return nil, fmt.Errorf("%w: %s: %w", persistence.ErrObjectNotFound, location, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting %s: %w", location, err)
 	}
 
-	return nil
+	return output.Body, nil
 }
 
 func (p *s3PersistenceProvider) DownloadFile(bucketName string, itemFile string) (*os.File, error) {
@@ -62,16 +66,15 @@ func (p *s3PersistenceProvider) DownloadFile(bucketName string, itemFile string)
 
 	file, err := os.Create(filename)
 	if err != nil {
-		return file, err
+		return nil, err
 	}
 
 	_, err = p.s3Downloader.Download(file, &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(itemFile),
 	})
-
 	if err != nil {
-		return file, err
+		return nil, discardPartialFile(file, err)
 	}
 
 	return file, nil
@@ -233,15 +236,6 @@ func (p *s3PersistenceProvider) PresignDownloadURL(bucketName string, itemFile s
 	return url, expiresAt, nil
 }
 
-// GetObject responde NoSuchKey; las operaciones sin cuerpo (HeadObject), NotFound.
-func isS3NotFound(err error) bool {
-	var awsErr awserr.Error
-	if !errors.As(err, &awsErr) {
-		return false
-	}
-	return awsErr.Code() == s3.ErrCodeNoSuchKey || awsErr.Code() == "NotFound"
-}
-
 func (p *s3PersistenceProvider) MoveFile(bucketName string, itemFile string, destBucketName string, destItemFile string) error {
 	err := p.CopyFile(bucketName, itemFile, destBucketName, destItemFile)
 	if err != nil {
@@ -256,7 +250,7 @@ func (p *s3PersistenceProvider) MoveFile(bucketName string, itemFile string, des
 	return nil
 }
 
-func (p *s3PersistenceProvider) CopyFile(souceBucketName string, sourceFileKe string, destBucketName string, destFileKey string) error {
+func (p *s3PersistenceProvider) CopyFile(sourceBucketName string, sourceFileKey string, destBucketName string, destFileKey string) error {
 	err := p.validateInit()
 	if err != nil {
 		return err
@@ -264,7 +258,7 @@ func (p *s3PersistenceProvider) CopyFile(souceBucketName string, sourceFileKe st
 
 	_, err = p.s3Client.CopyObject(&s3.CopyObjectInput{
 		Bucket:     aws.String(destBucketName),
-		CopySource: aws.String(souceBucketName + "/" + sourceFileKe),
+		CopySource: aws.String(copySource(sourceBucketName, sourceFileKey)),
 		Key:        aws.String(destFileKey),
 	})
 
@@ -273,4 +267,50 @@ func (p *s3PersistenceProvider) CopyFile(souceBucketName string, sourceFileKe st
 	}
 
 	return nil
+}
+
+func (p *s3PersistenceProvider) createS3Client() error {
+	s3Session, err := session.NewSession(&aws.Config{
+		Region: aws.String(p.region),
+	})
+	if err != nil {
+		return err
+	}
+
+	p.s3Downloader = s3manager.NewDownloader(s3Session)
+	p.s3Client = s3.New(s3Session)
+
+	return nil
+}
+
+func (p *s3PersistenceProvider) validateInit() error {
+	if p.s3Downloader == nil || p.s3Client == nil {
+		return p.createS3Client()
+	}
+
+	return nil
+}
+
+// GetObject responde NoSuchKey; las operaciones sin cuerpo (HeadObject), NotFound.
+func isS3NotFound(err error) bool {
+	var awsErr awserr.Error
+	if !errors.As(err, &awsErr) {
+		return false
+	}
+	return awsErr.Code() == s3.ErrCodeNoSuchKey || awsErr.Code() == "NotFound"
+}
+
+// copySource arma el CopySource de CopyObject, que S3 espera URL-encodeado:
+// sin esto una key con espacios, acentos u otros caracteres reservados falla
+// con NoSuchKey. Se codifica todo lo reservado, también "+", que S3 leería
+// como un espacio.
+func copySource(bucketName string, fileKey string) string {
+	return bucketName + "/" + strings.ReplaceAll(url.QueryEscape(fileKey), "+", "%20")
+}
+
+// discardPartialFile cierra y borra el archivo de una descarga fallida, para
+// no dejar en disco un archivo vacío o incompleto, y devuelve el error de la
+// descarga junto con el de la limpieza si la hubo.
+func discardPartialFile(file *os.File, downloadErr error) error {
+	return errors.Join(downloadErr, file.Close(), os.Remove(file.Name()))
 }
