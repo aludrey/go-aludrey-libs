@@ -1,52 +1,60 @@
 package notification
 
 import (
-	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/aludrey/go-aludrey-libs/pkg/secret"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewGoogleChatNotifier(t *testing.T) {
 	notifier := NewGoogleChatNotifier("https://chat.googleapis.com/123")
-	if notifier == nil || notifier.(*GoogleChatNotifier).webhookURL != "https://chat.googleapis.com/123" {
-		t.Errorf("webhook url not set properly")
-	}
+
+	assert.Equal(t, "https://chat.googleapis.com/123", notifier.(*GoogleChatNotifier).webhookURL)
 }
 
 func TestNotify(t *testing.T) {
-	type secretContentType struct {
-		Value string `json:"value"`
-	}
+	var body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		body = string(data)
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+	}))
+	t.Cleanup(server.Close)
+	notifier := NewGoogleChatNotifier(server.URL)
+	notifier.WithPrefix("Notification from aludrey:")
 
-	var secretContent secretContentType
-	secret, err := secret.GetSecretValue("dev", "go-aludrey-libs", "google_chat_webhook", "us-east-2")
-	if err != nil {
-		panic(err)
-	}
-	err = json.Unmarshal([]byte(secret), &secretContent)
-	if err != nil {
-		panic(err)
-	}
-	g := NewGoogleChatNotifier(secretContent.Value)
-	g.WithPrefix("Notification from aludrey:")
-	err = g.Notify("Hello, World!")
-	if err != nil {
-		t.Errorf("failed to send notification")
-	}
+	err := notifier.Notify("Hello, World!")
 
-	// Test with empty webhook url
-	g = NewGoogleChatNotifier("")
-	err = g.Notify("Hello, World!")
-	if err == nil {
-		t.Errorf("Expected error")
-	}
+	require.NoError(t, err)
+	assert.Equal(t, `{"text": "Notification from aludrey: Hello, World!"}`, body)
+}
+
+func TestNotifyRejected(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+
+	err := NewGoogleChatNotifier(server.URL).Notify("Hello, World!")
+
+	assert.Error(t, err)
+}
+
+func TestNotifyWithoutWebhook(t *testing.T) {
+	err := NewGoogleChatNotifier("").Notify("Hello, World!")
+
+	assert.Error(t, err)
 }
 
 func TestWithPrefix(t *testing.T) {
-	g := NewGoogleChatNotifier("https://chat.googleapis.com/123")
-	g.WithPrefix("prefix")
-	if g.(*GoogleChatNotifier).prefix != "prefix" {
-		t.Errorf("prefix not set properly")
-	}
+	notifier := NewGoogleChatNotifier("https://chat.googleapis.com/123")
+
+	notifier.WithPrefix("prefix")
+
+	assert.Equal(t, "prefix", notifier.(*GoogleChatNotifier).prefix)
 }

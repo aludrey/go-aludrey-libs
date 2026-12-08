@@ -22,6 +22,7 @@ func (g *GoogleChatNotifier) Notify(msg string) error {
 	if err != nil {
 		return err
 	}
+	defer response.Body.Close()
 	if response.Status != "200 OK" {
 		return errors.New("failed to send notification")
 	}

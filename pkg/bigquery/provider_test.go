@@ -13,17 +13,17 @@ import (
 func TestNewProviderValidation(t *testing.T) {
 	testCases := []struct {
 		name        string
-		projectID   string
+		projectId   string
 		credentials string
 		expectedErr error
 	}{
-		{name: "empty project", projectID: "", credentials: `{"type":"service_account"}`, expectedErr: ErrEmptyProjectID},
-		{name: "empty credentials", projectID: "proj", credentials: "", expectedErr: ErrEmptyCredentials},
+		{name: "empty project", projectId: "", credentials: `{"type":"service_account"}`, expectedErr: ErrEmptyProjectID},
+		{name: "empty credentials", projectId: "proj", credentials: "", expectedErr: ErrEmptyCredentials},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := NewProvider(tc.projectID, tc.credentials)
+			p, err := NewProvider(tc.projectId, tc.credentials)
 
 			assert.Nil(t, p)
 			assert.ErrorIs(t, err, tc.expectedErr)

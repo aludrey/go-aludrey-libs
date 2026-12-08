@@ -8,25 +8,15 @@ import (
 	"github.com/aws/aws-sdk-go/service/kms"
 )
 
-func createKMSClient(region string) *kms.KMS {
-	// Create AWS Session
-	sess := session.Must(session.NewSessionWithOptions(session.Options{
-		SharedConfigState: session.SharedConfigEnable,
-	}))
-
-	// Return KMS client
-	return kms.New(sess)
-}
-
-func DecryptWithKMSkey(kms_id string, aws_region string, encrypted_data []byte) ([]byte, error) {
+func DecryptWithKMSkey(kmsId string, awsRegion string, encryptedData []byte) ([]byte, error) {
 
 	// Create KMS service client
-	kms_service := createKMSClient(aws_region)
+	kmsService := createKMSClient(awsRegion)
 
 	// Decrypt the data
-	result, err := kms_service.Decrypt(&kms.DecryptInput{
-		CiphertextBlob: encrypted_data,
-		KeyId:          aws.String(kms_id),
+	result, err := kmsService.Decrypt(&kms.DecryptInput{
+		CiphertextBlob: encryptedData,
+		KeyId:          aws.String(kmsId),
 	})
 
 	if err != nil {
@@ -37,15 +27,15 @@ func DecryptWithKMSkey(kms_id string, aws_region string, encrypted_data []byte) 
 	return result.Plaintext, err
 }
 
-func EncryptWithKMSkey(kms_id string, aws_region string, decrypted_data []byte) ([]byte, error) {
+func EncryptWithKMSkey(kmsId string, awsRegion string, decryptedData []byte) ([]byte, error) {
 
 	// Create KMS service client
-	kms_service := createKMSClient(aws_region)
+	kmsService := createKMSClient(awsRegion)
 
 	// Encrypt the data
-	result, err := kms_service.Encrypt(&kms.EncryptInput{
-		KeyId:     aws.String(kms_id),
-		Plaintext: decrypted_data,
+	result, err := kmsService.Encrypt(&kms.EncryptInput{
+		KeyId:     aws.String(kmsId),
+		Plaintext: decryptedData,
 	})
 
 	if err != nil {
@@ -54,4 +44,14 @@ func EncryptWithKMSkey(kms_id string, aws_region string, decrypted_data []byte) 
 	}
 
 	return result.CiphertextBlob, nil
+}
+
+func createKMSClient(region string) *kms.KMS {
+	// Create AWS Session
+	sess := session.Must(session.NewSessionWithOptions(session.Options{
+		SharedConfigState: session.SharedConfigEnable,
+	}))
+
+	// Return KMS client
+	return kms.New(sess)
 }

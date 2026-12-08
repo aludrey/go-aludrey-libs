@@ -16,28 +16,8 @@ var (
 	config    *entity.Config = commons.GetConfig()
 )
 
-func createSQSClient() error {
-	sess, err := session.NewSession(&aws.Config{
-		Region: aws.String(config.AwsRegion)},
-	)
-	if err != nil {
-		log.Printf("Error creating session: %v", err)
-		return err
-	}
-
-	sqsClient = sqs.New(sess)
-
-	return nil
-}
-
-func validateInit() error {
-	if sqsClient == nil {
-		return createSQSClient()
-	}
-
-	return nil
-}
-
+// Deprecated: usar queue.QueueProvider (factory.New o sqs.NewSQSQueueProvider),
+// que respeta ctx y no depende del SDK de SQS.
 func GetMessagesAvailable(queueURL string) (int64, error) {
 	err := validateInit()
 	if err != nil {
@@ -63,6 +43,8 @@ func GetMessagesAvailable(queueURL string) (int64, error) {
 	return cantMsg, nil
 }
 
+// Deprecated: usar queue.QueueProvider (factory.New o sqs.NewSQSQueueProvider),
+// que respeta ctx y no depende del SDK de SQS.
 func SendMessage(queueURL string, message string, delaySeconds int64) error {
 	err := validateInit()
 	if err != nil {
@@ -84,6 +66,8 @@ func SendMessage(queueURL string, message string, delaySeconds int64) error {
 	return nil
 }
 
+// Deprecated: usar queue.QueueProvider (factory.New o sqs.NewSQSQueueProvider),
+// que respeta ctx y no depende del SDK de SQS.
 func DeleteMessage(queueURL string, receiptHandle string) error {
 	err := validateInit()
 	if err != nil {
@@ -105,6 +89,8 @@ func DeleteMessage(queueURL string, receiptHandle string) error {
 	return nil
 }
 
+// Deprecated: usar queue.QueueProvider (factory.New o sqs.NewSQSQueueProvider),
+// que respeta ctx y no depende del SDK de SQS.
 func GetMessages(queueURL string, maxNumberOfMessages int64, visibilityTimeout int64) ([]*sqs.Message, error) {
 	err := validateInit()
 	if err != nil {
@@ -128,6 +114,8 @@ func GetMessages(queueURL string, maxNumberOfMessages int64, visibilityTimeout i
 
 // GetQueueURL resuelve la URL de una cola por su nombre en la cuenta de las credenciales en uso, para no
 // fijar el ID de cuenta en la configuración de quien la consume.
+// Deprecated: usar queue.QueueProvider (factory.New o sqs.NewSQSQueueProvider),
+// que respeta ctx y no depende del SDK de SQS.
 func GetQueueURL(queueName string) (string, error) {
 	err := validateInit()
 	if err != nil {
@@ -144,4 +132,26 @@ func GetQueueURL(queueName string) (string, error) {
 	}
 
 	return aws.StringValue(result.QueueUrl), nil
+}
+
+func createSQSClient() error {
+	sess, err := session.NewSession(&aws.Config{
+		Region: aws.String(config.AwsRegion)},
+	)
+	if err != nil {
+		log.Printf("Error creating session: %v", err)
+		return err
+	}
+
+	sqsClient = sqs.New(sess)
+
+	return nil
+}
+
+func validateInit() error {
+	if sqsClient == nil {
+		return createSQSClient()
+	}
+
+	return nil
 }

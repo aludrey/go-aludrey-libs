@@ -22,31 +22,6 @@ var (
 	config       *entity.Config = commons.GetConfig()
 )
 
-func createS3Client() error {
-	s3Session, err := session.NewSession(&aws.Config{
-		Region: aws.String(config.AwsRegion),
-	})
-	if err != nil {
-		log.Printf("Error creating session: %v", err)
-		return err
-	}
-
-	s3Downloader = s3manager.NewDownloader(s3Session)
-	s3Client = s3.New(s3Session)
-
-	return nil
-}
-
-func validateInit() error {
-	if s3Session == nil || s3Downloader == nil || s3Client == nil {
-		// We want the library to be backwards compatible but we also want to inform the user that the library has been replaced
-		log.Printf("Bucket library was replaced with the generic persistence library. Please use the persistence library instead.")
-		return createS3Client()
-	}
-
-	return nil
-}
-
 func DownloadFile(ctx context.Context, bucketName string, itemFile string) (*os.File, error) {
 	err := validateInit()
 	if err != nil {
@@ -185,6 +160,31 @@ func CopyFile(ctx context.Context, bucketName string, itemFile string, destBucke
 	if err != nil {
 		log.Printf("Unable to copy item %q, %v", itemFile, err)
 		return err
+	}
+
+	return nil
+}
+
+func createS3Client() error {
+	s3Session, err := session.NewSession(&aws.Config{
+		Region: aws.String(config.AwsRegion),
+	})
+	if err != nil {
+		log.Printf("Error creating session: %v", err)
+		return err
+	}
+
+	s3Downloader = s3manager.NewDownloader(s3Session)
+	s3Client = s3.New(s3Session)
+
+	return nil
+}
+
+func validateInit() error {
+	if s3Session == nil || s3Downloader == nil || s3Client == nil {
+		// We want the library to be backwards compatible but we also want to inform the user that the library has been replaced
+		log.Printf("Bucket library was replaced with the generic persistence library. Please use the persistence library instead.")
+		return createS3Client()
 	}
 
 	return nil

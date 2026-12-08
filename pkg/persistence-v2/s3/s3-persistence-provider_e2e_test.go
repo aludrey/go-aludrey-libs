@@ -21,6 +21,8 @@ import (
 
 const e2eBucket = "aludrey-dev-bucket-test"
 
+var persistenceProvider = NewS3PersistenceProvider("us-east-2")
+
 func TestUploadLocalFileE2E_withSimpleFileName(t *testing.T) {
 	testFileName := "pepe-v2.txt"
 

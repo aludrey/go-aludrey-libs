@@ -264,15 +264,15 @@ func TestStringSchema(t *testing.T) {
 }
 
 func TestLoadJobID(t *testing.T) {
-	base := loadJobID("bucket", "pending/a.csv", 100, 1)
+	base := loadJobId("bucket", "pending/a.csv", 100, 1)
 
 	assert.True(t, strings.HasPrefix(base, loadJobIDPrefix))
 	assert.True(t, strings.HasSuffix(base, "_1"))
-	assert.Equal(t, base, loadJobID("bucket", "pending/a.csv", 100, 1), "deterministic")
-	assert.NotEqual(t, base, loadJobID("bucket", "pending/a.csv", 101, 1), "new generation")
-	assert.NotEqual(t, base, loadJobID("bucket", "pending/b.csv", 100, 1), "other object")
-	assert.NotEqual(t, base, loadJobID("other", "pending/a.csv", 100, 1), "other bucket")
-	assert.Equal(t, strings.TrimSuffix(base, "_1")+"_2", loadJobID("bucket", "pending/a.csv", 100, 2), "attempt suffix")
+	assert.Equal(t, base, loadJobId("bucket", "pending/a.csv", 100, 1), "deterministic")
+	assert.NotEqual(t, base, loadJobId("bucket", "pending/a.csv", 101, 1), "new generation")
+	assert.NotEqual(t, base, loadJobId("bucket", "pending/b.csv", 100, 1), "other object")
+	assert.NotEqual(t, base, loadJobId("other", "pending/a.csv", 100, 1), "other bucket")
+	assert.Equal(t, strings.TrimSuffix(base, "_1")+"_2", loadJobId("bucket", "pending/a.csv", 100, 2), "attempt suffix")
 
 	for _, r := range base {
 		assert.True(t, r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z', "invalid job id char %q", r)

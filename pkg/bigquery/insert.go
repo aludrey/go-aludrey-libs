@@ -9,15 +9,6 @@ import (
 	bq "cloud.google.com/go/bigquery"
 )
 
-// Columnas de auditoría. Si un Insert las incluye, el valor lo pone la lib.
-const (
-	CreatedAtColumn = "created_at"
-	CreatedByColumn = "created_by"
-)
-
-// ErrNoInsertValues se devuelve cuando Insert no recibe ninguna columna.
-var ErrNoInsertValues = errors.New("bigquery: insert needs at least one value")
-
 // InsertResult son los valores de auditoría de Insert.
 type InsertResult struct {
 	// CreatedAt en UTC, con la precisión de microsegundos de un TIMESTAMP.
@@ -27,6 +18,15 @@ type InsertResult struct {
 }
 
 type createdByKey struct{}
+
+// Columnas de auditoría. Si un Insert las incluye, el valor lo pone la lib.
+const (
+	CreatedAtColumn = "created_at"
+	CreatedByColumn = "created_by"
+)
+
+// ErrNoInsertValues se devuelve cuando Insert no recibe ninguna columna.
+var ErrNoInsertValues = errors.New("bigquery: insert needs at least one value")
 
 // WithCreatedBy devuelve un context que lleva el usuario que Insert guarda en
 // created_by. Un usuario vacío se ignora y created_by queda NULL.

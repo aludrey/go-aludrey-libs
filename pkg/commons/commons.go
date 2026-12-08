@@ -9,13 +9,13 @@ import (
 	"github.com/google/uuid"
 )
 
+var config *entity.Config
+
 func GenerateId() string {
 	uuidString := uuid.New()
 	uuid := uuidString.String()
 	return uuid
 }
-
-var config *entity.Config
 
 func GetConfig() *entity.Config {
 	conf, err := getConfig()
@@ -54,18 +54,18 @@ func loadConfig() (*entity.Config, error) {
 	config.QueueTest = "aludrey-dev-sqs-test"
 
 	// Get values from environment variables
-	aws_region, aws_region_present := os.LookupEnv("AWS_REGION")
-	bucket_test_name, bucket_test_name_present := os.LookupEnv("BUCKET_TEST_NAME")
-	queue_test_name, queue_test_name_present := os.LookupEnv("QUEUE_TEST_NAME")
+	awsRegion, awsRegionPresent := os.LookupEnv("AWS_REGION")
+	bucketTestName, bucketTestNamePresent := os.LookupEnv("BUCKET_TEST_NAME")
+	queueTestName, queueTestNamePresent := os.LookupEnv("QUEUE_TEST_NAME")
 
-	if aws_region_present {
-		config.AwsRegion = aws_region
+	if awsRegionPresent {
+		config.AwsRegion = awsRegion
 	}
-	if bucket_test_name_present {
-		config.BucketTest = bucket_test_name
+	if bucketTestNamePresent {
+		config.BucketTest = bucketTestName
 	}
-	if queue_test_name_present {
-		config.QueueTest = queue_test_name
+	if queueTestNamePresent {
+		config.QueueTest = queueTestName
 	}
 
 	return config, nil

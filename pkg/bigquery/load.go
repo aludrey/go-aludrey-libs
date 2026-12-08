@@ -19,44 +19,6 @@ import (
 // funciones de este archivo son puras (sin red) para poder testearlas; la
 // ejecución contra GCP vive en loader.go.
 
-var (
-	ErrInvalidSourceURI = errors.New("bigquery: source URI must be gs://<bucket>/<object>")
-	ErrEmptyDatasetID   = errors.New("bigquery: datasetID is required")
-	ErrEmptyTableID     = errors.New("bigquery: tableID is required")
-	ErrInvalidDelimiter = errors.New("bigquery: CSV delimiter must be a single printable character")
-	ErrInvalidEncoding  = errors.New("bigquery: CSV encoding must be UTF-8 or ISO-8859-1")
-	// ErrEmptyHeader se devuelve cuando el CSV no tiene fila de encabezado.
-	ErrEmptyHeader = errors.New("bigquery: CSV has no header row")
-	// ErrInvalidHeader se devuelve cuando la fila de encabezado no es CSV
-	// válido (comillas sin cerrar, encabezado de más de 1 MiB, ...). Junto con
-	// ErrEmptyHeader distingue un archivo defectuoso de una falla de red.
-	ErrInvalidHeader = errors.New("bigquery: CSV header row is not valid CSV")
-	// ErrLoadAttemptsExhausted se devuelve cuando todos los IDs de job
-	// derivados de una misma versión del archivo ya fueron usados por cargas
-	// que fallaron.
-	ErrLoadAttemptsExhausted = errors.New("bigquery: load attempts exhausted for this file version")
-)
-
-const (
-	// maxLoadAttempts acota los reintentos de una misma versión del archivo:
-	// cada intento usa un ID de job distinto (ver loadJobID).
-	maxLoadAttempts = 5
-	// maxHeaderBytes acota cuánto se lee del objeto para obtener el encabezado.
-	maxHeaderBytes = 1 << 20
-	// maxColumnNameLength es el largo máximo de un nombre de columna en BigQuery.
-	maxColumnNameLength = 300
-	// maxJobErrorDetails acota cuántos errores de detalle de un job se
-	// devuelven: BigQuery puede informar uno por fila rechazada.
-	maxJobErrorDetails = 20
-	loadJobIDPrefix    = "csv_load_"
-	defaultDelimiter   = ','
-	utf8BOM            = "\uFEFF"
-)
-
-// reservedColumnPrefixes son prefijos que BigQuery no admite en nombres de
-// columna (comparación sin distinguir mayúsculas).
-var reservedColumnPrefixes = []string{"_table_", "_file_", "_partition", "_row_timestamp", "__root__", "_colidentifier"}
-
 // LoadCSVRequest describe la carga de un CSV de Cloud Storage en una tabla.
 type LoadCSVRequest struct {
 	// SourceURI del objeto, con formato gs://<bucket>/<object>.
@@ -82,14 +44,6 @@ type LoadCSVRequest struct {
 // Encoding es la codificación de caracteres de un CSV.
 type Encoding string
 
-const (
-	EncodingUTF8 Encoding = "UTF-8"
-	// EncodingISO88591 (Latin-1) también cubre en la práctica los CSV en
-	// Windows-1252 con texto en español: difieren sólo en símbolos poco
-	// usados (€, comillas tipográficas).
-	EncodingISO88591 Encoding = "ISO-8859-1"
-)
-
 // JobRef identifica un job de BigQuery.
 type JobRef struct {
 	ID       string `json:"id"`
@@ -98,13 +52,6 @@ type JobRef struct {
 
 // JobState es el estado de un job de BigQuery.
 type JobState string
-
-const (
-	JobStateUnknown JobState = "UNKNOWN"
-	JobStatePending JobState = "PENDING"
-	JobStateRunning JobState = "RUNNING"
-	JobStateDone    JobState = "DONE"
-)
 
 // JobInfo es la foto del estado de un job de carga.
 type JobInfo struct {
@@ -125,11 +72,6 @@ type JobInfo struct {
 	Ended        time.Time
 }
 
-// Succeeded indica si el job terminó sin error.
-func (j JobInfo) Succeeded() bool {
-	return j.State == JobStateDone && j.Err == ""
-}
-
 // LoadResult es el resultado de LoadCSVFromGCS.
 type LoadResult struct {
 	// Job es el job que carga (o ya cargó) esta versión del archivo.
@@ -141,6 +83,112 @@ type LoadResult struct {
 	// exitoso o en curso: no se lanzó uno nuevo y Job describe el existente,
 	// cuya tabla destino puede diferir de la pedida.
 	Reused bool
+}
+
+// latin1Reader convierte ISO-8859-1 a UTF-8: cada byte es el code point del
+// mismo valor, así que los bytes >= 0x80 pasan a ocupar dos bytes.
+type latin1Reader struct {
+	source  io.Reader
+	pending []byte
+}
+
+var (
+	ErrInvalidSourceURI = errors.New("bigquery: source URI must be gs://<bucket>/<object>")
+	ErrEmptyDatasetID   = errors.New("bigquery: datasetId is required")
+	ErrEmptyTableID     = errors.New("bigquery: tableId is required")
+	ErrInvalidDelimiter = errors.New("bigquery: CSV delimiter must be a single printable character")
+	ErrInvalidEncoding  = errors.New("bigquery: CSV encoding must be UTF-8 or ISO-8859-1")
+	// ErrEmptyHeader se devuelve cuando el CSV no tiene fila de encabezado.
+	ErrEmptyHeader = errors.New("bigquery: CSV has no header row")
+	// ErrInvalidHeader se devuelve cuando la fila de encabezado no es CSV
+	// válido (comillas sin cerrar, encabezado de más de 1 MiB, ...). Junto con
+	// ErrEmptyHeader distingue un archivo defectuoso de una falla de red.
+	ErrInvalidHeader = errors.New("bigquery: CSV header row is not valid CSV")
+	// ErrLoadAttemptsExhausted se devuelve cuando todos los IDs de job
+	// derivados de una misma versión del archivo ya fueron usados por cargas
+	// que fallaron.
+	ErrLoadAttemptsExhausted = errors.New("bigquery: load attempts exhausted for this file version")
+)
+
+const (
+	// maxLoadAttempts acota los reintentos de una misma versión del archivo:
+	// cada intento usa un ID de job distinto (ver loadJobId).
+	maxLoadAttempts = 5
+	// maxHeaderBytes acota cuánto se lee del objeto para obtener el encabezado.
+	maxHeaderBytes = 1 << 20
+	// maxColumnNameLength es el largo máximo de un nombre de columna en BigQuery.
+	maxColumnNameLength = 300
+	// maxJobErrorDetails acota cuántos errores de detalle de un job se
+	// devuelven: BigQuery puede informar uno por fila rechazada.
+	maxJobErrorDetails = 20
+	loadJobIDPrefix    = "csv_load_"
+	defaultDelimiter   = ','
+	utf8BOM            = "\uFEFF"
+)
+
+// reservedColumnPrefixes son prefijos que BigQuery no admite en nombres de
+// columna (comparación sin distinguir mayúsculas).
+var reservedColumnPrefixes = []string{"_table_", "_file_", "_partition", "_row_timestamp", "__root__", "_colidentifier"}
+
+const (
+	EncodingUTF8 Encoding = "UTF-8"
+	// EncodingISO88591 (Latin-1) también cubre en la práctica los CSV en
+	// Windows-1252 con texto en español: difieren sólo en símbolos poco
+	// usados (€, comillas tipográficas).
+	EncodingISO88591 Encoding = "ISO-8859-1"
+)
+
+const (
+	JobStateUnknown JobState = "UNKNOWN"
+	JobStatePending JobState = "PENDING"
+	JobStateRunning JobState = "RUNNING"
+	JobStateDone    JobState = "DONE"
+)
+
+// Succeeded indica si el job terminó sin error.
+func (j JobInfo) Succeeded() bool {
+	return j.State == JobStateDone && j.Err == ""
+}
+
+// ColumnNames convierte un encabezado CSV en nombres de columna válidos para
+// BigQuery: conserva letras ASCII, dígitos y '_', reemplaza el resto por '_',
+// antepone '_' si empieza con dígito, nombra column_<n> a los vacíos, evita
+// prefijos reservados y desambigua duplicados (sin distinguir mayúsculas)
+// con sufijos _2, _3, ...
+func ColumnNames(header []string) []string {
+	names := make([]string, len(header))
+	seen := make(map[string]bool, len(header))
+
+	for i, raw := range header {
+		name := sanitizeColumnName(raw)
+		if name == "" {
+			name = "column_" + strconv.Itoa(i+1)
+		}
+		unique := name
+		for n := 2; seen[strings.ToLower(unique)]; n++ {
+			suffix := "_" + strconv.Itoa(n)
+			unique = truncate(name, maxColumnNameLength-len(suffix)) + suffix
+		}
+		seen[strings.ToLower(unique)] = true
+		names[i] = unique
+	}
+	return names
+}
+
+func (l *latin1Reader) Read(p []byte) (int, error) {
+	if len(l.pending) == 0 {
+		raw := make([]byte, max(len(p)/2, 1))
+		n, err := l.source.Read(raw)
+		for _, b := range raw[:n] {
+			l.pending = utf8.AppendRune(l.pending, rune(b))
+		}
+		if len(l.pending) == 0 {
+			return 0, err
+		}
+	}
+	n := copy(p, l.pending)
+	l.pending = l.pending[n:]
+	return n, nil
 }
 
 // parseGCSURI separa gs://bucket/object en sus partes.
@@ -236,31 +284,6 @@ func readHeaderRecord(r io.Reader, delimiter rune, encoding Encoding) ([]string,
 	return record, nil
 }
 
-// ColumnNames convierte un encabezado CSV en nombres de columna válidos para
-// BigQuery: conserva letras ASCII, dígitos y '_', reemplaza el resto por '_',
-// antepone '_' si empieza con dígito, nombra column_<n> a los vacíos, evita
-// prefijos reservados y desambigua duplicados (sin distinguir mayúsculas)
-// con sufijos _2, _3, ...
-func ColumnNames(header []string) []string {
-	names := make([]string, len(header))
-	seen := make(map[string]bool, len(header))
-
-	for i, raw := range header {
-		name := sanitizeColumnName(raw)
-		if name == "" {
-			name = "column_" + strconv.Itoa(i+1)
-		}
-		unique := name
-		for n := 2; seen[strings.ToLower(unique)]; n++ {
-			suffix := "_" + strconv.Itoa(n)
-			unique = truncate(name, maxColumnNameLength-len(suffix)) + suffix
-		}
-		seen[strings.ToLower(unique)] = true
-		names[i] = unique
-	}
-	return names
-}
-
 func sanitizeColumnName(raw string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(raw) {
@@ -303,13 +326,13 @@ func stringSchema(columns []string) Schema {
 	return schema
 }
 
-// loadJobID deriva un ID de job determinístico de la versión exacta del
+// loadJobId deriva un ID de job determinístico de la versión exacta del
 // objeto (bucket, nombre y generation) y del número de intento. BigQuery
 // rechaza un ID repetido, lo que vuelve idempotente la carga: reintentar la
 // misma versión del archivo encuentra el job existente en lugar de cargar dos
 // veces. Una versión nueva del objeto (re-subida) cambia la generation y por
 // lo tanto el ID.
-func loadJobID(bucket string, object string, generation int64, attempt int) string {
+func loadJobId(bucket string, object string, generation int64, attempt int) string {
 	sum := sha256.Sum256([]byte(bucket + "/" + object + "#" + strconv.FormatInt(generation, 10)))
 	return loadJobIDPrefix + hex.EncodeToString(sum[:16]) + "_" + strconv.Itoa(attempt)
 }
@@ -376,27 +399,4 @@ func toJobInfo(ref JobRef, state bq.State, errMsg string, details []string, stat
 		info.Labels = load.Labels
 	}
 	return info
-}
-
-// latin1Reader convierte ISO-8859-1 a UTF-8: cada byte es el code point del
-// mismo valor, así que los bytes >= 0x80 pasan a ocupar dos bytes.
-type latin1Reader struct {
-	source  io.Reader
-	pending []byte
-}
-
-func (l *latin1Reader) Read(p []byte) (int, error) {
-	if len(l.pending) == 0 {
-		raw := make([]byte, max(len(p)/2, 1))
-		n, err := l.source.Read(raw)
-		for _, b := range raw[:n] {
-			l.pending = utf8.AppendRune(l.pending, rune(b))
-		}
-		if len(l.pending) == 0 {
-			return 0, err
-		}
-	}
-	n := copy(p, l.pending)
-	l.pending = l.pending[n:]
-	return n, nil
 }
