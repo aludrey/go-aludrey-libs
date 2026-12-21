@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -22,24 +23,48 @@ type DynamoRepository[T interface{}] struct {
 	db        dynamodbiface.DynamoDBAPI
 	tableName *string
 	keys      []string
+	paginate  bool
 }
 
-var clients = make(map[string]*dynamodb.DynamoDB)
+// Option ajusta el repositorio al construirlo.
+type Option func(*options)
 
-func NewDynamoRepository[T interface{}](region string, tableName string, keys []string) repository.Repository[T] {
-	return newDynamoRepository[T](getClient(region), tableName, keys)
+type options struct {
+	paginate bool
+}
+
+var (
+	clientsMutex sync.Mutex
+	clients      = make(map[string]*dynamodb.DynamoDB)
+)
+
+func NewDynamoRepository[T interface{}](region string, tableName string, keys []string, opts ...Option) repository.Repository[T] {
+	return newDynamoRepository[T](getClient(region), tableName, keys, opts...)
 }
 
 // NewDynamoConditionalRepository es NewDynamoRepository con escrituras condicionales (CreateIf, DeleteIf).
-func NewDynamoConditionalRepository[T interface{}](region string, tableName string, keys []string) repository.ConditionalRepository[T] {
-	return newDynamoRepository[T](getClient(region), tableName, keys)
+func NewDynamoConditionalRepository[T interface{}](region string, tableName string, keys []string, opts ...Option) repository.ConditionalRepository[T] {
+	return newDynamoRepository[T](getClient(region), tableName, keys, opts...)
 }
 
-func newDynamoRepository[T interface{}](db dynamodbiface.DynamoDBAPI, tableName string, keys []string) *DynamoRepository[T] {
+func newDynamoRepository[T interface{}](db dynamodbiface.DynamoDBAPI, tableName string, keys []string, opts ...Option) *DynamoRepository[T] {
+	config := options{}
+	for _, opt := range opts {
+		opt(&config)
+	}
 	return &DynamoRepository[T]{
 		tableName: aws.String(tableName),
 		db:        db,
 		keys:      keys,
+		paginate:  config.paginate,
+	}
+}
+
+// WithPagination hace que FindAll recorra todas las páginas del Scan. Sin esta opción FindAll lee solo la
+// primera página (hasta 1 MB de datos leídos), el comportamiento histórico del repositorio.
+func WithPagination() Option {
+	return func(o *options) {
+		o.paginate = true
 	}
 }
 
@@ -64,24 +89,30 @@ func (r *DynamoRepository[T]) FindAll(filters map[string]([]string)) ([]T, error
 	expressionAttributeValues[":null"] = &dynamodb.AttributeValue{NULL: aws.Bool(true)}
 	filterExpressions = append(filterExpressions, "(attribute_not_exists(#deleted_at) or #deleted_at = :null)")
 
-	output, err := r.db.Scan(&dynamodb.ScanInput{
+	input := &dynamodb.ScanInput{
 		TableName:                 r.tableName,
 		FilterExpression:          aws.String(strings.Join(filterExpressions, " AND ")),
 		ExpressionAttributeValues: expressionAttributeValues,
 		ExpressionAttributeNames:  expressionAttributeNames,
-	})
-	if err != nil {
-		return nil, err
 	}
-	for _, i := range output.Items {
-		var item T
-		err = dynamodbattribute.UnmarshalMap(i, &item)
+	for {
+		output, err := r.db.Scan(input)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, item)
+		for _, i := range output.Items {
+			var item T
+			err = dynamodbattribute.UnmarshalMap(i, &item)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, item)
+		}
+		if !r.paginate || len(output.LastEvaluatedKey) == 0 {
+			return result, nil
+		}
+		input.ExclusiveStartKey = output.LastEvaluatedKey
 	}
-	return result, nil
 }
 
 func (r *DynamoRepository[T]) FindById(id map[string]string) (*T, error) {
@@ -94,7 +125,7 @@ func (r *DynamoRepository[T]) FindById(id map[string]string) (*T, error) {
 		return nil, err
 	}
 	if output.Item == nil || (output.Item["deleted_at"] != nil && output.Item["deleted_at"].S != nil) {
-		return nil, errors.New("item not found")
+		return nil, repository.ErrItemNotFound
 	}
 	err = dynamodbattribute.UnmarshalMap(output.Item, &result)
 	if err != nil {
@@ -255,6 +286,8 @@ func (r *DynamoRepository[T]) DeleteIf(ctx context.Context, id map[string]string
 }
 
 func getClient(region string) *dynamodb.DynamoDB {
+	clientsMutex.Lock()
+	defer clientsMutex.Unlock()
 	if client, ok := clients[region]; ok {
 		return client
 	}

@@ -16,8 +16,9 @@ recursos de AWS y GCP; nunca reglas ni nombres de un negocio.
 - Los tipos de la interfaz son de la lib (`queue.Message`), nunca del SDK de
   una nube, para que cambiar de nube no cambie el código de quien la usa.
 - Un recurso que sólo existe en una nube (BigQuery; Parameter Store, Secrets
-  Manager, KMS, DynamoDB) vive en su paquete sin factory hasta que haga falta
-  la otra.
+  Manager, KMS) vive en su paquete sin factory hasta que haga falta la otra.
+  El repositorio existe en las dos (DynamoDB y Firestore, `pkg/repository/factory`);
+  sus escrituras condicionales, sólo en DynamoDB.
 - Toda operación nueva recibe `ctx context.Context` primero.
 - `pkg/bucket` y `pkg/persistence` están deprecados (usar `pkg/persistence-v2`);
   las funciones sueltas de `pkg/queue` también (usar `queue.QueueProvider`).

@@ -18,16 +18,19 @@ la `factory` del paquete elige la implementación según `commons.Cloud`
 |---|---|---|---|---|
 | Almacenamiento | `persistence-v2.PersistenceProvider` | `persistence-v2/s3` | `persistence-v2/cloud-storage` | `persistence-v2/factory` |
 | Colas | `queue.QueueProvider` | `queue/sqs` | (pendiente: Pub/Sub) | `queue/factory` |
+| Repositorio (documentos por clave) | `repository.Repository[T]` | `repository/dynamo-repository-v2` | `repository/firestore-repository` | `repository/factory` |
 | Data warehouse | `bigquery.Provider`, `bigquery.Client` | — | `bigquery` | — |
-| Parámetros, secretos, KMS, DynamoDB | funciones del paquete | `parameter`, `secret`, `kms`, `repository` | — | — |
+| Parámetros, secretos, KMS | funciones del paquete | `parameter`, `secret`, `kms` | — | — |
 
 Los recursos que sólo existen en una nube (BigQuery en GCP; Parameter Store,
-Secrets Manager, KMS y DynamoDB en AWS) no tienen factory hasta que haga falta
-la otra nube.
+Secrets Manager y KMS en AWS) no tienen factory hasta que haga falta la otra
+nube. Las escrituras condicionales del repositorio (`repository.ConditionalRepository`)
+sólo existen en DynamoDB.
 
 ```go
 storage, err := persistencefactory.New(persistencefactory.Config{Cloud: commons.CLOUD_AWS, AwsRegion: "us-east-2"})
 queues, err := queuefactory.New(queuefactory.Config{Cloud: commons.CLOUD_AWS, AwsRegion: "us-east-2"})
+products, err := repositoryfactory.New[Product](ctx, repositoryfactory.Config{Cloud: commons.CLOUD_AWS, AwsRegion: "us-east-2"}, "products", []string{"id"})
 ```
 
 ## Queue:
@@ -849,7 +852,65 @@ Lee de AWS Secrets Manager (vía `pkg/secret`) el secreto con payload `{"filenam
         info, err := client.WaitJob(ctx, result.Job.Ref)
         if info.Succeeded() { /* info.OutputRows filas en info.DatasetID.info.TableID */ }
 
-## Repository (DynamoDB)
+## Repository (DynamoDB y Firestore)
+
+`repository.Repository[T]` guarda entidades identificadas por los campos `keys`, con la misma semántica en las
+dos nubes:
+
+- `FindAll(filters)`: los registros no borrados que cumplen todos los filtros; cada filtro acepta cualquiera de
+  sus valores (`map[string][]string{"name": {"Fanta", "Sprite"}}`).
+- `FindById(id)`: si no existe o está borrado de forma lógica devuelve `repository.ErrItemNotFound`
+  (mensaje `item not found`).
+- `Create(entity)`: escribe la entidad completa, pisando la existente, con `created_at` y `updated_at` (RFC3339).
+- `Update(entity)`: reemplaza los campos de la entidad y `updated_at`, sin tocar `created_at`, `deleted_at`
+  ni los campos que la entidad no tiene; si no existe, la crea.
+- `Delete(id)`: borra el registro; borrar uno inexistente no es un error.
+- `SoftDelete(id)`: marca `deleted_at`; si no existe o ya está borrado devuelve `repository.ErrItemNotFound`.
+
+#### func factory.New[T](ctx context.Context, config factory.Config, name string, keys []string) (repository.Repository[T], error)
+----
+`pkg/repository/factory` elige la implementación según `config.Cloud`: `commons.CLOUD_AWS` usa DynamoDB
+(`AwsRegion`, `name` es la tabla), `commons.CLOUD_GCP` usa Firestore (`GcpConfig`, `name` es la colección).
+Otra nube devuelve `commons.ErrUnsupportedCloud`.
+
+#### func NewDynamoRepository[T](region string, tableName string, keys []string, opts ...Option) repository.Repository[T]
+----
+`pkg/repository/dynamo-repository-v2`. Por defecto `FindAll` hace un único `Scan`, así que sólo devuelve la
+primera página (hasta 1 MB leído), como siempre. Con `dynamorepository.WithPagination()` recorre todas las
+páginas; la factory la activa siempre, para que `FindAll` devuelva lo mismo en las dos nubes.
+`NewDynamoConditionalRepository` acepta las mismas opciones.
+
+        repo := dynamorepository.NewDynamoRepository[Product]("us-east-2", "products", []string{"id"}, dynamorepository.WithPagination())
+
+#### func NewFirestoreRepository[T](ctx context.Context, config firestorerepository.Config, collection string, keys []string) (repository.Repository[T], error)
+----
+`pkg/repository/firestore-repository`. `config` trae `ProjectId`, `DatabaseId` (vacío usa `(default)`) y
+`CredentialsJSON` (el key de la cuenta de servicio). El cliente se reutiliza entre repositorios del mismo
+proyecto, base y credenciales.
+
+- El ID del documento son los valores de `keys` en orden, unidos con `#` (`north#A-1`). Las claves deben ser
+  `string` y no pueden contener `/`.
+- Las entidades se leen con `DataTo`, así que los structs necesitan la etiqueta `firestore` además de
+  `dynamodbav`, con el mismo nombre de campo.
+- `FindAll` traduce cada filtro a `Where(campo, "in", valores)` y recorre la consulta completa. Firestore
+  limita una consulta a 30 valores en total entre todos los `in`, y combinar filtros sobre varios campos
+  puede requerir un índice compuesto (el error de Firestore trae el link para crearlo).
+
+### Ejemplo
+        type Product struct {
+            Id   string `dynamodbav:"id" firestore:"id"`
+            Name string `dynamodbav:"name" firestore:"name"`
+        }
+
+        products, err := repositoryfactory.New[Product](ctx, repositoryfactory.Config{
+            Cloud:     commons.CLOUD_GCP,
+            GcpConfig: firestorerepository.Config{ProjectId: "mi-proyecto", CredentialsJSON: credentials},
+        }, "products", []string{"id"})
+
+        _, err = products.Create(Product{Id: "1", Name: "Fanta"})
+        product, err := products.FindById(map[string]string{"id": "1"})
+        if errors.Is(err, repository.ErrItemNotFound) { /* ... */ }
+
 
 #### func NewDynamoConditionalRepository[T](region string, tableName string, keys []string) repository.ConditionalRepository[T]
 ----

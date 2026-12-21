@@ -17,6 +17,11 @@ type Condition struct {
 // registro no se escribió ni se borró. No es un fallo de infraestructura.
 var ErrConditionFailed = errors.New("repository: condition failed")
 
+// ErrItemNotFound lo devuelve FindById (y SoftDelete) cuando el registro no existe o está borrado de forma
+// lógica. Conserva el mensaje que siempre dio el repositorio de DynamoDB, para que quien compara el texto
+// del error no cambie de comportamiento al usar otra nube.
+var ErrItemNotFound = errors.New("item not found")
+
 type Repository[T interface{}] interface {
 	FindAll(filters map[string][]string) ([]T, error)
 	FindById(id map[string]string) (*T, error)
