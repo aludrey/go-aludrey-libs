@@ -888,8 +888,10 @@ páginas; la factory la activa siempre, para que `FindAll` devuelva lo mismo en 
 `CredentialsJSON` (el key de la cuenta de servicio). El cliente se reutiliza entre repositorios del mismo
 proyecto, base y credenciales.
 
-- El ID del documento son los valores de `keys` en orden, unidos con `#` (`north#A-1`). Las claves deben ser
-  `string` y no pueden contener `/`.
+- El ID del documento son los valores de `keys` en orden, unidos con `#` (`north#A-1`). Las claves pueden ser
+  texto o enteros (`int*`, `uint*`, que se escriben en base 10: `-7#100`), nunca floats, y no pueden contener
+  `/`. En la entidad los campos conservan su tipo; sólo el ID es texto, y en `FindById` los valores se pasan
+  como texto (`map[string]string{"ids": "-7", "range_start": "100"}`).
 - Las entidades se leen con `DataTo`, así que los structs necesitan la etiqueta `firestore` además de
   `dynamodbav`, con el mismo nombre de campo.
 - `FindAll` traduce cada filtro a `Where(campo, "in", valores)` y recorre la consulta completa. Firestore

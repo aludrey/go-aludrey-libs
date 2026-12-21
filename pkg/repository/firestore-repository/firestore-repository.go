@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -262,7 +263,7 @@ func (r *FirestoreRepository[T]) documentId(id map[string]string) (string, error
 	return strings.Join(values, keySeparator), nil
 }
 
-// entityDocumentId arma el ID del documento con los campos clave de la entidad, que deben ser strings.
+// entityDocumentId arma el ID del documento con los campos clave de la entidad, que deben ser texto o enteros.
 func (r *FirestoreRepository[T]) entityDocumentId(data map[string]interface{}) (string, error) {
 	id := make(map[string]string, len(r.keys))
 	for _, key := range r.keys {
@@ -270,13 +271,29 @@ func (r *FirestoreRepository[T]) entityDocumentId(data map[string]interface{}) (
 		if !ok {
 			return "", fmt.Errorf("firestore: missing key %s", key)
 		}
-		text, ok := value.(string)
-		if !ok {
-			return "", fmt.Errorf("firestore: key %s must be a string, got %T", key, value)
+		text, err := keyText(key, value)
+		if err != nil {
+			return "", err
 		}
 		id[key] = text
 	}
 	return r.documentId(id)
+}
+
+// keyText convierte un valor clave en texto. Los enteros se escriben en base 10, que es como llegan en el
+// map de FindById; los floats se rechazan porque no tienen una forma de texto estable.
+func keyText(key string, value interface{}) (string, error) {
+	keyValue := reflect.ValueOf(value)
+	switch keyValue.Kind() {
+	case reflect.String:
+		return keyValue.String(), nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(keyValue.Int(), 10), nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return strconv.FormatUint(keyValue.Uint(), 10), nil
+	default:
+		return "", fmt.Errorf("firestore: key %s must be a string or an integer, got %T", key, value)
+	}
 }
 
 func isDeleted(snapshot *firestore.DocumentSnapshot) bool {

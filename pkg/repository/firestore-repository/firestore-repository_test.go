@@ -268,9 +268,39 @@ func TestCreateRejectsInvalidKeys(t *testing.T) {
 	_, err := missing.Create(product{Id: "1"})
 	assert.ErrorContains(t, err, "firestore: missing key sku")
 
-	notString := newFirestoreRepository[stockEntry](client, "stock", []string{"units"})
-	_, err = notString.Create(stockEntry{Units: 3})
-	assert.ErrorContains(t, err, "key units must be a string")
+	type measured struct {
+		Weight float64 `firestore:"weight"`
+	}
+	float := newFirestoreRepository[measured](client, "measures", []string{"weight"})
+	_, err = float.Create(measured{Weight: 1.5})
+	assert.ErrorContains(t, err, "key weight must be a string or an integer, got float64")
+}
+
+func TestNumericKeysAreWrittenAndFoundAsText(t *testing.T) {
+	type code string
+	type scorecard struct {
+		Ids        int64  `firestore:"ids"`
+		RangeStart uint16 `firestore:"range_start"`
+		Region     code   `firestore:"region"`
+		Score      int    `firestore:"score"`
+	}
+	fake, client := newFakeFirestore(t)
+	repo := newFirestoreRepository[scorecard](client, "scorecards", []string{"ids", "range_start", "region"})
+	entity := scorecard{Ids: -7, RangeStart: 100, Region: "eu", Score: 640}
+
+	_, err := repo.Create(entity)
+	require.NoError(t, err)
+	stored := fake.stored("scorecards", "-7#100#eu")
+	require.NotNil(t, stored)
+	assert.Equal(t, int64(100), stored.Fields["range_start"].GetIntegerValue())
+
+	found, err := repo.FindById(map[string]string{"ids": "-7", "range_start": "100", "region": "eu"})
+	require.NoError(t, err)
+	assert.Equal(t, &entity, found)
+
+	_, err = repo.Update(scorecard{Ids: -7, RangeStart: 100, Region: "eu", Score: 700})
+	require.NoError(t, err)
+	assert.Equal(t, int64(700), fake.stored("scorecards", "-7#100#eu").Fields["score"].GetIntegerValue())
 }
 
 func TestCreateWrapsTheCommitError(t *testing.T) {
