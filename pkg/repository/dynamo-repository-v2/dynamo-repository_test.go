@@ -2,6 +2,7 @@ package dynamorepository
 
 import (
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -9,6 +10,8 @@ import (
 	"github.com/aws/aws-sdk-go/service/dynamodb/dynamodbiface"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aludrey/go-aludrey-libs/pkg/repository"
 )
 
 type product struct {
@@ -21,6 +24,8 @@ type product struct {
 type recordingDynamo struct {
 	dynamodbiface.DynamoDBAPI
 	scan   *dynamodb.ScanInput
+	scans  []dynamodb.ScanInput
+	pages  []*dynamodb.ScanOutput
 	get    *dynamodb.GetItemInput
 	put    *dynamodb.PutItemInput
 	update *dynamodb.UpdateItemInput
@@ -33,6 +38,10 @@ type recordingDynamo struct {
 
 func (f *recordingDynamo) Scan(in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
 	f.scan = in
+	f.scans = append(f.scans, *in)
+	if len(f.pages) > 0 {
+		return f.pages[len(f.scans)-1], f.err
+	}
 	return &dynamodb.ScanOutput{Items: f.items}, f.err
 }
 
@@ -76,6 +85,23 @@ func TestNewDynamoRepositoryUsesTheRegionClient(t *testing.T) {
 	assert.Equal(t, "products", aws.StringValue(first.tableName))
 }
 
+func TestGetClientIsSafeForConcurrentUse(t *testing.T) {
+	var wg sync.WaitGroup
+	results := make([]interface{}, 8)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = getClient("eu-west-3")
+		}()
+	}
+	wg.Wait()
+
+	for _, client := range results {
+		assert.Same(t, results[0], client)
+	}
+}
+
 func TestFindAllBuildsTheFilterAndSkipsDeleted(t *testing.T) {
 	db := &recordingDynamo{items: []map[string]*dynamodb.AttributeValue{storedProduct("1", "Fanta")}}
 
@@ -86,6 +112,35 @@ func TestFindAllBuildsTheFilterAndSkipsDeleted(t *testing.T) {
 	assert.Equal(t, "(#name_0 = :name_0 OR #name_1 = :name_1) AND (attribute_not_exists(#deleted_at) or #deleted_at = :null)", aws.StringValue(db.scan.FilterExpression))
 	assert.Equal(t, "Sprite", aws.StringValue(db.scan.ExpressionAttributeValues[":name_1"].S))
 	assert.Equal(t, "name", aws.StringValue(db.scan.ExpressionAttributeNames["#name_0"]))
+}
+
+func pagedScan() *recordingDynamo {
+	return &recordingDynamo{pages: []*dynamodb.ScanOutput{
+		{Items: []map[string]*dynamodb.AttributeValue{storedProduct("1", "Fanta")}, LastEvaluatedKey: map[string]*dynamodb.AttributeValue{"id": {S: aws.String("1")}}},
+		{Items: []map[string]*dynamodb.AttributeValue{storedProduct("2", "Sprite")}},
+	}}
+}
+
+func TestFindAllWithoutPaginationReadsOnlyTheFirstPage(t *testing.T) {
+	db := pagedScan()
+
+	result, err := newProducts(db).FindAll(nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []product{{Id: "1", Name: "Fanta"}}, result)
+	assert.Len(t, db.scans, 1)
+}
+
+func TestFindAllWithPaginationReadsEveryPage(t *testing.T) {
+	db := pagedScan()
+
+	result, err := newDynamoRepository[product](db, "products", []string{"id"}, WithPagination()).FindAll(nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []product{{Id: "1", Name: "Fanta"}, {Id: "2", Name: "Sprite"}}, result)
+	require.Len(t, db.scans, 2)
+	assert.Nil(t, db.scans[0].ExclusiveStartKey)
+	assert.Equal(t, "1", aws.StringValue(db.scans[1].ExclusiveStartKey["id"].S))
 }
 
 func TestFindAllErrors(t *testing.T) {
@@ -111,10 +166,14 @@ func TestFindByIdNotFound(t *testing.T) {
 	deleted := storedProduct("1", "Fanta")
 	deleted["deleted_at"] = &dynamodb.AttributeValue{S: aws.String("2026-12-08T10:00:00Z")}
 
-	for _, db := range []*recordingDynamo{{}, {item: deleted}, {err: errors.New("boom")}} {
+	for _, db := range []*recordingDynamo{{}, {item: deleted}} {
 		_, err := newProducts(db).FindById(map[string]string{"id": "1"})
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, repository.ErrItemNotFound)
+		assert.EqualError(t, err, "item not found")
 	}
+
+	_, err := newProducts(&recordingDynamo{err: errors.New("boom")}).FindById(map[string]string{"id": "1"})
+	assert.EqualError(t, err, "boom")
 }
 
 func TestCreateAddsTheTimestamps(t *testing.T) {
@@ -175,7 +234,7 @@ func TestSoftDeleteMarksTheItem(t *testing.T) {
 
 func TestSoftDeleteErrors(t *testing.T) {
 	err := newProducts(&recordingDynamo{}).SoftDelete(map[string]string{"id": "1"})
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, repository.ErrItemNotFound)
 
 	err = newProducts(&recordingDynamo{item: storedProduct("1", "Fanta"), putErr: errors.New("boom")}).SoftDelete(map[string]string{"id": "1"})
 	assert.Error(t, err)
