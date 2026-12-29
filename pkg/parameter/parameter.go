@@ -1,6 +1,7 @@
 package parameter
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -9,10 +10,14 @@ import (
 
 	"github.com/aludrey/go-aludrey-libs/pkg/commons"
 	"github.com/aludrey/go-aludrey-libs/pkg/entity"
+	"github.com/aludrey/go-aludrey-libs/pkg/parameter/factory"
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/ssm"
 )
+
+// ssmProvider lee del Parameter Store de AWS (SSM).
+type ssmProvider struct{}
 
 var (
 	config *entity.Config = commons.GetConfig()
@@ -20,7 +25,18 @@ var (
 	client *ssm.SSM
 )
 
+// LoadParameters define los parámetros de una app como variables de entorno. Los
+// lee del servicio de la nube en la que corre (ver commons.DetectCloud).
 func LoadParameters(environment string, appName string) error {
+	provider, err := factory.New(commons.DetectCloud(), ssmProvider{})
+	if err != nil {
+		return err
+	}
+	return provider.Load(context.Background(), environment, appName)
+}
+
+// Load no usa ctx: las llamadas a SSM son las mismas que antes de soportar GCP.
+func (ssmProvider) Load(_ context.Context, environment string, appName string) error {
 	client, err := getSSMClient()
 	if err != nil {
 		log.Printf("Error getting ssm client: %v", err)

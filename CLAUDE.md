@@ -15,9 +15,10 @@ recursos de AWS y GCP; nunca reglas ni nombres de un negocio.
   Una nube sin implementación devuelve `commons.ErrUnsupportedCloud`.
 - Los tipos de la interfaz son de la lib (`queue.Message`), nunca del SDK de
   una nube, para que cambiar de nube no cambie el código de quien la usa.
-- Un recurso que sólo existe en una nube (BigQuery; Parameter Store, Secrets
-  Manager, KMS, DynamoDB) vive en su paquete sin factory hasta que haga falta
-  la otra.
+- Un recurso que sólo existe en una nube (BigQuery; Secrets Manager, KMS,
+  DynamoDB) vive en su paquete sin factory hasta que haga falta la otra.
+- `parameter.LoadParameters` es la excepción a la factory explícita: detecta la
+  nube con `commons.DetectCloud`, para que la app la llame igual en las dos.
 - Toda operación nueva recibe `ctx context.Context` primero.
 - `pkg/bucket` y `pkg/persistence` están deprecados (usar `pkg/persistence-v2`);
   las funciones sueltas de `pkg/queue` también (usar `queue.QueueProvider`).
