@@ -19,10 +19,11 @@ la `factory` del paquete elige la implementación según `commons.Cloud`
 | Almacenamiento | `persistence-v2.PersistenceProvider` | `persistence-v2/s3` | `persistence-v2/cloud-storage` | `persistence-v2/factory` |
 | Colas | `queue.QueueProvider` | `queue/sqs` | (pendiente: Pub/Sub) | `queue/factory` |
 | Data warehouse | `bigquery.Provider`, `bigquery.Client` | — | `bigquery` | — |
-| Parámetros, secretos, KMS, DynamoDB | funciones del paquete | `parameter`, `secret`, `kms`, `repository` | — | — |
+| Parámetros | `parameter.LoadParameters` | `parameter` | `parameter/parameter-manager` | `parameter/factory` (la usa `LoadParameters`) |
+| Secretos, KMS, DynamoDB | funciones del paquete | `secret`, `kms`, `repository` | — | — |
 
-Los recursos que sólo existen en una nube (BigQuery en GCP; Parameter Store,
-Secrets Manager, KMS y DynamoDB en AWS) no tienen factory hasta que haga falta
+Los recursos que sólo existen en una nube (BigQuery en GCP; Secrets
+Manager, KMS y DynamoDB en AWS) no tienen factory hasta que haga falta
 la otra nube.
 
 ```go
@@ -374,6 +375,27 @@ LoadParameters busca en los Parameter Store de la nube aquellos cuyo nombre cont
         err := parameter.LoadParameters("DEV", "TEST_APP")
 
 Crea las variables de entorno bajo el camino <i>/DEV/TEST_APP</i> con el nombre y valor asignados en el Parameter Store.
+
+### AWS y GCP
+LoadParameters detecta en ejecución la nube en la que corre la app (`commons.DetectCloud`) y lee del servicio que corresponde. La app la llama igual en las dos nubes:
+
+| Nube | Servicio | Nombre | Variable de entorno |
+|---|---|---|---|
+| AWS | SSM Parameter Store | `/<env>/<app>/<param>` | `<PARAM>` |
+| GCP | Parameter Manager (regional) | `<env>-<app>-<param>`, con el label `app=<app>` | `<PARAM>` |
+
+En GCP usa la cuenta del propio servicio, que necesita los roles `roles/parametermanager.parameterViewer` y `roles/parametermanager.parameterAccessor`.
+
+| Variable | Uso |
+|---|---|
+| `CLOUD_PROVIDER` | `aws` o `gcp`. Si no está, es GCP cuando existe `GOOGLE_CLOUD_PROJECT`, y si no AWS |
+| `GOOGLE_CLOUD_PROJECT` | Proyecto de GCP |
+| `GCP_REGION` | Región de Parameter Manager. En un servicio de Cloud Run es opcional: se toma la del servicio. En un job de Cloud Run hay que definirla. Sin ella, fuera de un servicio de Cloud Run no se cargan parámetros y valen las variables ya definidas |
+| `PARAMETER_PROVIDER` | Sólo en GCP. `env` = no cargar parámetros y usar las variables ya definidas (tests, local, rollback) |
+
+**Antes de actualizar la lib en una app que corre en AWS:** si define `GOOGLE_CLOUD_PROJECT` (por ejemplo, para usar BigQuery), agregar `CLOUD_PROVIDER=aws`. Sin eso deja de leer los parámetros de AWS.
+
+**Versión de `cloud.google.com/go/parametermanager`:** queda en v1.2.0. Las versiones siguientes traen OpenTelemetry 1.47 o posterior, que no compila con el `otelzap` v0.10.0 de las apps que usan `dd-trace-go.v1`. Antes de subirla, actualizar `otelzap` en esas apps.
 
 ----
 ## Database:
